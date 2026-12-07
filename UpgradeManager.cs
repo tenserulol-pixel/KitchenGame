@@ -144,6 +144,46 @@ public class UpgradeManager : MonoBehaviour
     private void Awake()
     {
         Instance = this;
+
+        // ★ Шаг 3 (метапрогрессия): регистрируем ВСЕ карты каталога в реестре
+        // открытий MetaProgress. Делаем это в Awake, ДО любого OfferDraft — фильтр
+        // пула черновика по IsUnlocked должен уже видеть весь каталог. Повторная
+        // регистрация безопасна (RegisterUnlockable перезаписывает запись).
+        // Если у карты unlockCondition == None (старый контент) — она сразу «открыта»,
+        // и IsUnlocked вернёт true без тоста (RegisterUnlockable помечает уже-открытое
+        // тихо, без OnUnlocked, чтобы тосты не стреляли по старому контенту при старте).
+        RegisterAllCardsInMetaProgress();
+    }
+
+    /// <summary>
+    /// ★ Шаг 3: регистрирует все карты каталога в реестре MetaProgress. Вызывается
+    /// один раз в Awake. Карта без условия (None) остаётся открытой с самого начала;
+    /// карта с условием получит запись в реестре, и IsUnlocked начнёт возвращать false,
+    /// пока условие не выполнится. Выполнение условия стреляет OnUnlocked → тост.
+    /// </summary>
+    private void RegisterAllCardsInMetaProgress()
+    {
+        if (upgradeCardListSO == null || upgradeCardListSO.upgradeCardSOList == null) return;
+
+        int registered = 0;
+        foreach (UpgradeCardSO card in upgradeCardListSO.upgradeCardSOList)
+        {
+            if (card == null) continue;
+
+            string id = card.GetCardId();
+            if (string.IsNullOrEmpty(id)) continue;
+
+            MetaProgress.RegisterUnlockable(
+                UnlockCategory.Card,
+                id,
+                !string.IsNullOrEmpty(card.cardName) ? card.cardName : card.name,
+                card.unlockCondition,
+                card.unlockThreshold,
+                card.unlockChallengeId);
+            registered++;
+        }
+
+        Debug.Log($"[UpgradeManager] ★ Шаг 3: зарегистрировано карт в реестре открытий: {registered}.");
     }
 
     private void Start()
@@ -346,10 +386,18 @@ public class UpgradeManager : MonoBehaviour
         List<UpgradeCardSO> pool = new List<UpgradeCardSO>();
         foreach (UpgradeCardSO card in upgradeCardListSO.upgradeCardSOList)
         {
-            if (card != null && !ownedCards.Contains(card))
-            {
-                pool.Add(card);
-            }
+            if (card == null) continue;
+            if (ownedCards.Contains(card)) continue;
+
+            // ★ Шаг 3 (метапрогрессия): карта с невыполненным условием открытия
+            // в пул черновика не попадает. Пока условие не выполнится, её нельзя
+            // ни взять, ни даже увидеть в выборе — открытие «приходит» тостом
+            // MetaProgress.OnUnlocked, после чего со следующего дня она появится
+            // в пуле. Условие None (старый контент без полей шага 3) IsUnlocked
+            // возвращает true всегда — поведение не меняется.
+            if (!MetaProgress.IsUnlocked(UnlockCategory.Card, card.GetCardId())) continue;
+
+            pool.Add(card);
         }
 
         // Перемешиваем весь доступный пул и берём первые cardsPerDraft — так карты

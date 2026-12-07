@@ -153,6 +153,13 @@ using System.Collections.Generic;
 ///   блокируется: призрак краснеет и не подтверждается. Идущие гости мягкие
 ///   (тот же критерий, что у движения игрока: CustomerPhysicsAgent без
 ///   IsSeated) — они уйдут сами и перестановку не замораживают.
+///
+/// ★ v2.11 (клампы NonAlloc): во всех циклах по буферам OverlapBoxNonAlloc /
+/// RaycastNonAlloc (TryScanWallBlock в обоих режимах, IsOverlappingOtherFurniture,
+/// IsPathCrossingWall) счётчик попаданий клампится к длине буфера — NonAlloc
+/// возвращает ОБЩЕЕ число попаданий, и на переполненной кухне (16+ коллайдеров
+/// в проверочном боксе) цикл уходил за границы буфера с IndexOutOfRangeException.
+/// Тот же класс бага, что уже ловили в Player.cs при движении.
 /// </summary>
 public class FurnitureMovingController : MonoBehaviour
 {
@@ -1300,6 +1307,11 @@ public class FurnitureMovingController : MonoBehaviour
                 wallMask,
                 QueryTriggerInteraction.Ignore);
 
+            // ★ Кламп v2.11: NonAlloc возвращает ОБЩЕЕ число попаданий, которое может
+            // превысить длину буфера (лишние не записываются) — тот же класс бага,
+            // что и у движения игрока: переполненная кухня давала IndexOutOfRange.
+            layerHits = Mathf.Min(layerHits, wallOverlapBuffer.Length);
+
             for (int i = 0; i < layerHits; i++)
             {
                 Collider hit = wallOverlapBuffer[i];
@@ -1328,6 +1340,9 @@ public class FurnitureMovingController : MonoBehaviour
             boxRotation, // ★ v2.3: повернут вместе с предметом
             ~0, // все слои
             QueryTriggerInteraction.Ignore);
+
+        // ★ Кламп v2.11 — см. ручной режим выше.
+        hits = Mathf.Min(hits, wallOverlapBuffer.Length);
 
         for (int i = 0; i < hits; i++)
         {
@@ -1471,6 +1486,10 @@ public class FurnitureMovingController : MonoBehaviour
         int hits = Physics.RaycastNonAlloc(pathRay, pathHitBuffer, pathDelta.magnitude,
             wallMask.value != 0 ? wallMask.value : ~0, QueryTriggerInteraction.Ignore);
 
+        // ★ Кламп v2.11: NonAlloc может вернуть больше, чем влезло в буфер —
+        // читаем только записанную часть (см. TryScanWallBlock).
+        hits = Mathf.Min(hits, pathHitBuffer.Length);
+
         for (int i = 0; i < hits; i++)
         {
             Collider hit = pathHitBuffer[i].collider;
@@ -1611,6 +1630,10 @@ public class FurnitureMovingController : MonoBehaviour
             boxRotation,
             ~0, // все слои — мебель может стоять на любом
             QueryTriggerInteraction.Ignore);
+
+        // ★ Кламп v2.11: NonAlloc возвращает общее число попаданий — без клампа
+        // переполненная кухня бросала IndexOutOfRangeException (см. TryScanWallBlock).
+        hits = Mathf.Min(hits, wallOverlapBuffer.Length);
 
         for (int i = 0; i < hits; i++)
         {

@@ -46,6 +46,49 @@ public class UpgradeCardSO : ScriptableObject
     [Tooltip("Иконка для UI карточек. Может быть пустой — тогда UI скроет слот")]
     public Sprite icon;
 
+    // ============================================================================
+    // ★ Шаг 3 (метапрогрессия): условие открытия карты.
+    //
+    // По умолчанию None — карта доступна с первого забега (старый контент работает
+    // как раньше, ничего не сломано). Чтобы карта «открывалась» по ходу метапрогресса,
+    // выберите условие и порог в инспекторе: например, для карты «Большие порции»
+    // поставить unlockCondition = DeliveriesTotal, unlockThreshold = 25 — её не
+    // предложат в черновике, пока игрок не подаст 25 блюд за все забеги.
+    //
+    // Регистрацию делает UpgradeManager.Awake — пробегает весь каталог карт и
+    // вызывает MetaProgress.RegisterUnlockable(Card, GetCardId(), cardName,
+    // unlockCondition, unlockThreshold, unlockChallengeId). С этого момента
+    // MetaProgress.IsUnlocked знает про карту, а условие None/порог 0 или уже
+    // выполненное условие означает «открыта».
+    //
+    // Фильтр пула черновика: UpgradeManager.OfferDraft пропускает только открытые
+    // карты — закрытые в предложение не попадают, пока условие не выполнится.
+    // Первый раз когда условие выполнится, стреляет MetaProgress.OnUnlocked —
+    // UnlockToastUI показывает тост «Новое открытие: <cardName>».
+    //
+    // Для условия ChallengeCompleted в unlockChallengeId пишется id челленджа
+    // (шаг 5); пока челленджей нет, это поле оставляется пустым.
+    // ============================================================================
+
+    [Header("★ Шаг 3: Открытие карты")]
+    [Tooltip("Условие открытия. None = открыта с самого начала (старый контент).")]
+    public UnlockConditionType unlockCondition = UnlockConditionType.None;
+    [Tooltip("Порог условия. Например, для DaysSurvived = 5 карта откроется после 5 завершённых дней за все забеги.")]
+    public int unlockThreshold = 0;
+    [Tooltip("Только для условия ChallengeCompleted — id ковен-челленджа, прохождение которого открывает карту. Шаг 5.")]
+    public string unlockChallengeId;
+
+    /// <summary>
+    /// Канонический идентификатор карты в реестре MetaProgress. cardName — человекочитаемое
+    /// имя (то же, что и в сейве забега для ownedUpgradeCardNames); если оно пустое,
+    /// берётся имя ассета. Важно использовать ОДИН тот же id и в реестре открытий,
+    /// и в фильтре пула черновика, и в GrimoireCollectionUI — иначе они не сойдутся.
+    /// </summary>
+    public string GetCardId()
+    {
+        return !string.IsNullOrEmpty(cardName) ? cardName : name;
+    }
+
     /// <summary>
     /// Каноническая сводка механики карты для UI. Строится из тех же значений,
     /// которые читает UpgradeManager.ApplyEffect() — тултип не разойдётся с эффектом.
@@ -112,6 +155,56 @@ public class UpgradeCardSO : ScriptableObject
 
             default:
                 return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// ★ Шаг 3: человекочитаемое описание условия открытия — для коллекции гримуара.
+    /// Текст строится из типа условия и порога, поэтому всегда совпадает с реальным
+    /// условием в MetaProgress (нет отдельного поля-описания, которое можно забыть
+    /// обновить при правке порога). Для ChallengeCompleted подставляется id челленджа.
+    /// </summary>
+    public string GetUnlockDescription()
+    {
+        switch (unlockCondition)
+        {
+            case UnlockConditionType.None:
+                return "Открыто с самого начала";
+
+            case UnlockConditionType.DaysSurvived:
+                return $"Завершите {unlockThreshold} дн. за все забеги";
+
+            case UnlockConditionType.BestDayReached:
+                return $"Достигните {unlockThreshold}-го дня забега";
+
+            case UnlockConditionType.DeliveriesTotal:
+                return $"Подайте {unlockThreshold} блюд за все забеги";
+
+            case UnlockConditionType.PotionsServed:
+                return $"Подайте {unlockThreshold} зелий за все забеги";
+
+            case UnlockConditionType.GoldInSingleDay:
+                return $"Заработайте {unlockThreshold} золота за один день";
+
+            case UnlockConditionType.GoldEarnedTotal:
+                return $"Заработайте {unlockThreshold} золота всего";
+
+            case UnlockConditionType.PerfectDays:
+                return $"Пройдите {unlockThreshold} дн. без единого провала";
+
+            case UnlockConditionType.Victories:
+                return $"Победите {unlockThreshold} раз";
+
+            case UnlockConditionType.EndlessDayReached:
+                return $"Достигните {unlockThreshold}-го дня Бесконечной ночи";
+
+            case UnlockConditionType.ChallengeCompleted:
+                return !string.IsNullOrEmpty(unlockChallengeId)
+                    ? $"Пройдите ковен-челлендж «{unlockChallengeId}»"
+                    : "Пройдите ковен-челлендж";
+
+            default:
+                return "Открыто с самого начала";
         }
     }
 }

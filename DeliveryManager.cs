@@ -147,6 +147,11 @@ public class DeliveryManager : MonoBehaviour
                         GameLoopManager.Instance.AddOrderGold(payout);
                     }
 
+                    // ★ Шаг 1 (метапрогрессия): успешная подача учитывается в мета-статистике.
+                    // isPotion = рецепт без тарелки (зелья, needsPlate == false) — для условий
+                    // открытия карт/рецептов (PotionsServed). Мета-сейв не зависит от сейва забега.
+                    MetaProgress.AddDelivery(isPotion: !order.recipeSO.needsPlate);
+
                     OnRecipeCompleted?.Invoke(this, EventArgs.Empty);
 
                     plateKitchenObject.DestroySelf();
@@ -218,6 +223,10 @@ public class DeliveryManager : MonoBehaviour
                 {
                     GameLoopManager.Instance.AddOrderGold(payout);
                 }
+
+                // ★ Шаг 1 (метапрогрессия): подача без тарелки — всегда зелье
+                // (needsPlate == false проверен выше). Идёт в PotionsServed и DeliveriesTotal.
+                MetaProgress.AddDelivery(isPotion: true);
 
                 OnRecipeCompleted?.Invoke(this, EventArgs.Empty);
 

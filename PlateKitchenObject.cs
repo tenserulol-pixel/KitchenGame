@@ -43,4 +43,23 @@ public bool AddIngredient(KitchenObjectSO kitchenObjectSO)
     {
         return kitchenObjectSOList;
     }
+
+    /// <summary>
+    /// Конец дня: содержимое тарелки (готовое блюдо) пропадает, сама тарелка
+    /// (посуда) остаётся и возвращается в «чистое» состояние.
+    /// Вызывается из GameLoopManager.ResetDishesForNewDay (шаг 5).
+    /// </summary>
+    public void ClearContentsForNewDay()
+    {
+        if (kitchenObjectSOList == null || kitchenObjectSOList.Count == 0) return;
+
+        kitchenObjectSOList.Clear();
+
+        // Визуальные «иконки» ингредиентов на тарелке: события снятия ингредиента
+        // у тарелки нет, поэтому гасим все иконки напрямую через PlateCompleteVisual.
+        foreach (PlateCompleteVisual visual in GetComponentsInChildren<PlateCompleteVisual>(true))
+        {
+            visual.ResetVisualForNewDay();
+        }
+    }
 }

@@ -135,6 +135,27 @@ public class CustomerAI : MonoBehaviour, IHasProgress
     [SerializeField] private float leaveFailsafeTime = 25f;
     private float leaveFailsafe;
 
+    // === Пачканье пола (лужи) ===
+    // Гость, посидевший за столом, при уходе может оставить лужу (Puddle) в соседней
+    // свободной ячейке сетки — тот же спавн, что у карты «Нестабильная магия» на
+    // CuttingCounter (TrySpawnPuddle). Гости, не дошедшие до стола (очередь /
+    // недостижимое место), пол не пачкают — они ничего не ели.
+    [Tooltip("Префаб лужи (Puddle) — тот же ассет, что у карты «Нестабильная магия» " +
+             "на CuttingCounter. Пусто = гости не пачкают пол.")]
+    [SerializeField] private GameObject puddlePrefab;
+    [Tooltip("Шанс (0..1), что уходящий с места гость оставит лужу рядом со столом/стулом.")]
+    [SerializeField, Range(0f, 1f)] private float puddleChanceOnLeave = 0.25f;
+    [Tooltip("Шанс (0..1) при ЗЛОБНОМ уходе (терпение кончилось) — злые гости пакостят чаще.")]
+    [SerializeField, Range(0f, 1f)] private float puddleChanceOnAngryLeave = 0.5f;
+    [Tooltip("Призраки тоже оставляют лужи? По умолчанию нет — призрак не оставляет " +
+             "после себя ни посуды, ни грязи.")]
+    [SerializeField] private bool ghostLeavesPuddles = false;
+
+    // Сидел ли гость за столом в этом визите — лужи оставляют только посидевшие
+    private bool hasSatAtTable = false;
+    // Злобный уход: LeaveTableAngry ставит флаг ДО LeaveTable, тот выбирает шанс лужи
+    private bool leavingAngry = false;
+
     // Кэш-путь для мгновенной проверки достижимости при назначении места
     // (один экземпляр на всех гостей — CalculatePath перезаписывает содержимое).
     // ВНИМАНИЕ: new NavMeshPath() НЕЛЬЗЯ вызывать в инициализаторе поля — Unity
@@ -170,6 +191,36 @@ public class CustomerAI : MonoBehaviour, IHasProgress
     /// <summary>Тип этого клиента (гоблин / кобольд / призрак). Читается DiningTable
     /// при посадке (зеркалирование кобольдов) и самим CustomerAI в цикле заказов.</summary>
     public CustomerType GetCustomerType() => customerType;
+
+    // === КОМПАНИЯ (группа одной спавн-волны) ===
+    // Номер выдаёт CustomerManager при спавне: одна волна = один номер. Нужен столу,
+    // чтобы отличать своих от подсаженных незнакомцев: каскад «один уходит — все уходят»
+    // и уход после еды затрагивают только свою компанию, зеркало кобольдов/«Общий заказ»
+    // копирует заказ только внутри своей компании (см. DiningTable).
+    [Tooltip("Номер компании (заполняет CustomerManager при спавне; в инспекторе трогать не нужно)")]
+    [SerializeField] private int groupId = 0;
+
+    // Счётчик компаний: инкремент при каждом новом спавне волны. Статический — живёт
+    // в пределах запуска сцены, коллизий между волнами не бывает.
+    private static int nextGroupId = 1;
+
+    /// <summary>Выдаёт гостю номер компании. CustomerManager берёт номер ОДИН раз на волну
+    /// (TakeNextGroupId) и проставляет его всем гостям волны через этот метод.</summary>
+    public void AssignGroupId(int id)
+    {
+        groupId = Mathf.Max(1, id);
+    }
+
+    /// <summary>Берёт следующий свободный номер компании (один вызов = одна волна).
+    /// Статический, чтобы CustomerManager выдал ОДИН номер на волну всем её гостям.</summary>
+    public static int TakeNextGroupId() => nextGroupId++;
+
+    /// <summary>Из одной ли компании гости. Гости без номера (спавн в обход
+    /// CustomerManager — тестовые расстановки) считаются чужими друг другу.</summary>
+    public bool SameGroupAs(CustomerAI other)
+    {
+        return other != null && groupId > 0 && groupId == other.groupId;
+    }
 
     private void Update()
     {
@@ -386,18 +437,30 @@ public class CustomerAI : MonoBehaviour, IHasProgress
     // ======================================================================
 
     /// <summary>
-    /// КАРТА «Спешащие гости» (HurriedGuests): эффективное терпение = maxPatience * множитель.
-    /// Множитель &lt; 1 — терпение тает быстрее (компенсация — +secondaryValue к выплате,
-    /// её начисляет DeliveryManager.CalculatePayout). Множитель читается из UpgradeManager
-    /// при каждом запросе: карту могут взять посреди дня, эффект подхватится без перезапуска.
+    /// КАРТА «Спешащие гости» (HurriedGuests) + ВАРИАЦИЯ «Уютный стол»:
+    /// эффективное терпение = maxPatience × множитель карт × множитель стола.
+    /// Множитель карт &lt; 1 — терпение тает быстрее (компенсация — +secondaryValue к выплате,
+    /// её начисляет DeliveryManager.CalculatePayout). Множитель стола &gt; 1 — за «уютным»
+    /// столом гости готовы ждать дольше. Оба читаются при каждом запросе: карту берут
+    /// или стол ставят посреди дня — эффект подхватится без перезапуска.
+    /// Терпение ОЧЕРЕДИ (maxQueuePatience) не трогается: стол ещё не назначен.
     /// </summary>
     private float GetEffectivePatienceMultiplier()
     {
+        float multiplier = 1f;
+
         if (UpgradeManager.Instance != null)
         {
-            return Mathf.Max(0.1f, UpgradeManager.Instance.GetPatienceMultiplier());
+            multiplier = Mathf.Max(0.1f, UpgradeManager.Instance.GetPatienceMultiplier());
         }
-        return 1f;
+
+        // «Уютный стол»: множитель из префаба стола (1 = как у всех).
+        if (diningTable != null)
+        {
+            multiplier *= diningTable.GetPatienceMultiplier();
+        }
+
+        return Mathf.Max(0.1f, multiplier);
     }
 
     /// <summary>
@@ -658,6 +721,9 @@ public class CustomerAI : MonoBehaviour, IHasProgress
     {
         SetState(CustomerState.Sitting);
 
+        // Пачканье пола: гость официально сел — теперь при уходе может оставить лужу
+        hasSatAtTable = true;
+
         if (agent != null)
         {
             agent.enabled = false;
@@ -697,6 +763,15 @@ public class CustomerAI : MonoBehaviour, IHasProgress
             ? Mathf.Max(1, ghostConsecutiveOrders)
             : 1;
 
+        // ВАРИАЦИЯ «Стол аскета»: за этим столом повторные заказы запрещены —
+        // призрак обойдётся одним заказом вместо серии (обычные гости и так заказывают
+        // один). 0 на столе = ограничений нет.
+        int maxOrdersPerVisit = diningTable != null ? diningTable.GetMaxOrdersPerVisit() : 0;
+        if (maxOrdersPerVisit > 0)
+        {
+            ordersRemaining = Mathf.Min(ordersRemaining, maxOrdersPerVisit);
+        }
+
         diningTable.CustomerSeated(this);
 
         ShowOrder();
@@ -727,12 +802,74 @@ public class CustomerAI : MonoBehaviour, IHasProgress
         // отсекаются, а отложенный бросок дня (если пул был пуст) сработает здесь.
         RecipeChaos.EnsurePool(recipeListSO.recipeSOList);
 
-        RecipeSO baseRecipe = recipeListSO.recipeSOList[UnityEngine.Random.Range(0, recipeListSO.recipeSOList.Count)];
+        // КАРТА «Ночь призраков» (GhostNight): выбор рецепта ВЗВЕШЕН ПО ЦЕНЕ —
+        // чем дороже блюдо, тем чаще его заказывают (вес = √цены, чтобы разрыв
+        // цен не вымывал дешёвые рецепты полностью). Без карты — равномерный
+        // бросок, как раньше.
+        RecipeSO baseRecipe = DeliveryManager.HasUpgrade(UpgradeEffectType.GhostNight)
+            ? PickRecipeWeightedByCost(recipeListSO.recipeSOList)
+            : recipeListSO.recipeSOList[UnityEngine.Random.Range(0, recipeListSO.recipeSOList.Count)];
 
         // КАРТА «Алхимический хаос»: заказ прогоняется через мутацию дня.
         // Если мутации сегодня нет (или этот рецепт не пострадал) — вернётся исходник.
         // Ассет-оригинал никогда не меняется: пострадавший рецепт — это рантайм-клон.
         orderedRecipe = RecipeChaos.ApplyDailyMutation(baseRecipe);
+    }
+
+    /// <summary>
+    /// ★ КАРТА «Ночь призраков» (GhostNight): выбирает рецепт из списка с весом,
+    /// пропорциональным √цены (Cost). Корень сглаживает разрыв цен: при ценах
+    /// 25 и 100 дорогой рецепт выпадает вдвое чаще, а не вчетверо — дешёвые
+    /// заказы остаются в ротации. Рецепты с нулевой/отрицательной ценой получают
+    /// минимальный вес 1, чтобы не выпадали никогда. Хаос (ApplyDailyMutation)
+    /// применяется ПОСЛЕ этого выбора — мутируется уже выбранный рецепт.
+    /// </summary>
+    private RecipeSO PickRecipeWeightedByCost(List<RecipeSO> recipes)
+    {
+        float totalWeight = 0f;
+
+        for (int i = 0; i < recipes.Count; i++)
+        {
+            RecipeSO recipe = recipes[i];
+
+            if (recipe == null) continue;
+
+            totalWeight += Mathf.Sqrt(Mathf.Max(1f, recipe.Cost));
+        }
+
+        // Все рецепты null или веса не набрались — честный равномерный бросок по не-null.
+        if (totalWeight <= 0f)
+        {
+            List<RecipeSO> alive = recipes.FindAll(r => r != null);
+            return alive.Count > 0 ? alive[UnityEngine.Random.Range(0, alive.Count)] : null;
+        }
+
+        float roll = UnityEngine.Random.value * totalWeight;
+
+        for (int i = 0; i < recipes.Count; i++)
+        {
+            RecipeSO recipe = recipes[i];
+
+            if (recipe == null) continue;
+
+            roll -= Mathf.Sqrt(Mathf.Max(1f, recipe.Cost));
+
+            if (roll <= 0f)
+            {
+                return recipe;
+            }
+        }
+
+        // Страховка от ошибок округления float: последний не-null рецепт.
+        for (int i = recipes.Count - 1; i >= 0; i--)
+        {
+            if (recipes[i] != null)
+            {
+                return recipes[i];
+            }
+        }
+
+        return null;
     }
 
     public bool TryDeliver(RecipeSO recipeSO)
@@ -743,11 +880,11 @@ public class CustomerAI : MonoBehaviour, IHasProgress
         if (orderedRecipe != recipeSO)
             return false;
 
-        DeliverOrder();
+        DeliverOrder(recipeSO);
         return true;
     }
 
-    private void DeliverOrder()
+    private void DeliverOrder(RecipeSO recipeSO)
     {
         // Один заказ «закрыт»: убираем его из счётчика и стираем ссылку —
         // и для призрака, и для обычных гостей (защита от повторной подачи того же рецепта).
@@ -791,7 +928,24 @@ public class CustomerAI : MonoBehaviour, IHasProgress
             animator.SetTrigger("Eat");
         }
 
-        eatingTimer = eatingTime;
+        // ГРЯЗНЫЙ СТОЛ: съеденное блюдо бросает свой кубик (RecipeSO.dirtChance —
+        // шанс свой У КАЖДОГО блюда) в момент НАЧАЛА еды. Результат копится на
+        // столе (dirtPending) и материализуется, когда вся компания уйдёт —
+        // чистить стол под сидящими нельзя. Призрак сюда не доходит: серия
+        // заказов гейта раньше блока еды — стол не пачкает.
+        if (diningTable != null)
+        {
+            diningTable.RegisterDirtRoll(recipeSO);
+        }
+
+        // ВРЕМЯ ЕДЫ: у каждого блюда СВОЁ время (RecipeSO.eatTime > 0),
+        // после которого гость уйдёт со стола. 0 у рецепта — общий eatingTime
+        // из префаба клиента (старое поведение для ассетов без настройки).
+        // Поверх — множитель «Уютного стола» (eatingTimeMultiplier из префаба
+        // стола, 1 = как у всех): стол занят дольше — компенсация за удлинённое терпение.
+        float tableEatingMultiplier = diningTable != null ? diningTable.GetEatingTimeMultiplier() : 1f;
+        float recipeEatTime = recipeSO != null && recipeSO.eatTime > 0f ? recipeSO.eatTime : eatingTime;
+        eatingTimer = recipeEatTime * tableEatingMultiplier;
         SetState(CustomerState.Eating);
     }
 
@@ -887,6 +1041,16 @@ public class CustomerAI : MonoBehaviour, IHasProgress
     {
         if (state == CustomerState.Leaving) return; // FIX: уже уходим — повторный вызов игнорируем
 
+        // ★ Пачканье пола: посидевший за столом гость может оставить лужу возле места.
+        // Ролл делаем ДО смены состояния и вставания — гость ещё сидит, лужа
+        // появляется «у стула», а не посреди прохода к выходу.
+        if (hasSatAtTable)
+        {
+            TrySpawnLeavePuddle(leavingAngry ? puddleChanceOnAngryLeave : puddleChanceOnLeave);
+        }
+        leavingAngry = false;
+        hasSatAtTable = false;
+
         SetState(CustomerState.Leaving);
 
         // Если уходим сердитыми (или по ошибке с недоеденной едой), удаляем заказ из системы.
@@ -950,12 +1114,50 @@ public class CustomerAI : MonoBehaviour, IHasProgress
 
     public void LeaveTableAngry()
     {
+        // Пачканье пола: злой уход — отдельный (больший) шанс лужи.
+        // Флаг читается в LeaveTable, который вызывается ниже.
+        leavingAngry = true;
+
         if (GameLoopManager.Instance != null)
         {
             GameLoopManager.Instance.DeductOrderGold();
         }
 
         LeaveTable();
+    }
+
+    /// <summary>
+    /// Пачканье пола: с шансом chance спавнит лужу (puddlePrefab) в свободной соседней
+    /// ячейке сетки от текущей позиции гостя — тот же способ, что у
+    /// CuttingCounter.TrySpawnPuddle. Призраки по умолчанию не пакостят.
+    /// Свободной ячейки нет — лужа просто не появится, ничего не ломается.
+    /// </summary>
+    private void TrySpawnLeavePuddle(float chance)
+    {
+        if (puddlePrefab == null || GridPositioningSystem.Instance == null) return;
+        if (chance <= 0f) return;
+        if (!ghostLeavesPuddles && customerType == CustomerType.Ghost) return;
+
+        // UnityEngine.Random полностью квалифицирован: в файле есть using System —
+        // «голый» Random даёт неоднозначность CS0107 между UnityEngine.Random и System.Random.
+        if (UnityEngine.Random.value >= chance) return;
+
+        Vector2Int myCell = GridPositioningSystem.Instance.GetGridPosition(transform.position);
+        Vector2Int[] neighborOffsets = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
+
+        foreach (Vector2Int offset in neighborOffsets)
+        {
+            Vector2Int candidateCell = myCell + offset;
+
+            if (!GridPositioningSystem.Instance.IsCellOccupied(candidateCell))
+            {
+                Vector3 spawnPosition = GridPositioningSystem.Instance.GetWorldPosition(candidateCell);
+                Instantiate(puddlePrefab, spawnPosition, Quaternion.identity);
+                return;
+            }
+        }
+
+        Debug.Log($"[CustomerAI] '{name}': хотел оставить лужу, но вокруг нет свободных ячеек.");
     }
 
     private void SetState(CustomerState newState)

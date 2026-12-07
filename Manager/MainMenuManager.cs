@@ -26,6 +26,14 @@ public class MainMenuManager : MonoBehaviour
     [SerializeField] private Button settingsButton;
     [SerializeField] private Button quitButton;
 
+    [Header("★ Шаг 3: Кнопка и панель коллекции гримуара")]
+    [Tooltip("Кнопка «Гримуар» на главном меню. Может быть null — тогда коллекция недоступна (код её не требует).")]
+    [SerializeField] private Button grimoireButton;
+    [Tooltip("Компонент GrimoireCollectionUI на объекте панели коллекции. Показывается по кнопке, скрывается по Esc/«Назад».")]
+    [SerializeField] private GrimoireCollectionUI grimoireUI;
+    [Tooltip("Кнопка «Назад» на панели коллекции. onClick в инспекторе вешается на публичный BackToMainMenuFromGrimoire(). Может быть null — тогда работает только Esc.")]
+    [SerializeField] private Button grimoireBackButton;
+
     [Header("Панели UI")]
     [Tooltip("Корневая панель главного меню — то, что видно при старте сцены.")]
     [SerializeField] private GameObject mainMenuPanel;
@@ -82,6 +90,19 @@ public class MainMenuManager : MonoBehaviour
             quitButton.onClick.AddListener(OnQuitClicked);
         }
 
+        // ★ Шаг 3: кнопка «Гримуар» открывает коллекцию; «Назад» внутри коллекции
+        // закрывает её. Оба слушателя вешаются кодом — пользователю достаточно
+        // перетащить ссылки кнопок в инспекторе, вручную onClick настраивать НЕ нужно.
+        // Панель уже скрыта выше вызовом ShowMainMenuPanel() (он теперь гасит и grimoireUI).
+        if (grimoireButton != null)
+        {
+            grimoireButton.onClick.AddListener(OnGrimoireClicked);
+        }
+        if (grimoireBackButton != null)
+        {
+            grimoireBackButton.onClick.AddListener(BackToMainMenuFromGrimoire);
+        }
+
         // Если диалог подтверждения есть — настраиваем его на блокировку ввода в меню.
         if (confirmationDialog != null)
         {
@@ -105,6 +126,8 @@ public class MainMenuManager : MonoBehaviour
         if (continueButton != null) continueButton.onClick.RemoveListener(OnContinueClicked);
         if (settingsButton != null) settingsButton.onClick.RemoveListener(OnSettingsClicked);
         if (quitButton != null) quitButton.onClick.RemoveListener(OnQuitClicked);
+        if (grimoireButton != null) grimoireButton.onClick.RemoveListener(OnGrimoireClicked);
+        if (grimoireBackButton != null) grimoireBackButton.onClick.RemoveListener(BackToMainMenuFromGrimoire);
 
         if (confirmationDialog != null)
         {
@@ -127,6 +150,15 @@ public class MainMenuManager : MonoBehaviour
             if (settingsPanel != null && settingsPanel.activeSelf)
             {
                 ShowMainMenuPanel();
+                return;
+            }
+
+            // ★ Шаг 3: коллекция гримуара открыта — Esc закрывает её, а не выходит.
+            // Проверка по grimoireUI.IsActive (а не по отдельному GameObject-у поля),
+            // потому что GrimoireCollectionUI висит на самом объекте панели.
+            if (grimoireUI != null && grimoireUI.IsActive)
+            {
+                BackToMainMenuFromGrimoire();
                 return;
             }
 
@@ -179,6 +211,43 @@ public class MainMenuManager : MonoBehaviour
         ShowSettingsPanel();
     }
 
+    // ===== ★ Шаг 3: Коллекция гримуара =====
+
+    private void OnGrimoireClicked()
+    {
+        if (isDialogActive) return;
+        ShowGrimoirePanel();
+    }
+
+    /// <summary>
+    /// Показать панель коллекции гримуара. Главное меню скрывается (как при Settings),
+    /// GrimoireCollectionUI.Show() перестраивает записи из актуального MetaProgress.
+    /// Если grimoireUI не назначен — тихий no-op (функция опциональна).
+    /// </summary>
+    private void ShowGrimoirePanel()
+    {
+        if (grimoireUI == null)
+        {
+            Debug.LogWarning("[MainMenuManager] GrimoireCollectionUI не назначен — кнопка «Гримуар» ничего не откроет.");
+            return;
+        }
+        if (mainMenuPanel != null) mainMenuPanel.SetActive(false);
+        if (settingsPanel != null) settingsPanel.SetActive(false);
+        grimoireUI.Show();
+    }
+
+    /// <summary>
+    /// ★ Шаг 3: публичный обработчик «Назад» из панели гримуара. Вешается на onClick
+    /// кнопки «Назад» в инспекторе (Unity OnClick не видит приватные методы). Скрывает
+    /// коллекцию и возвращает главное меню — тот же путь, что и Esc.
+    /// </summary>
+    public void BackToMainMenuFromGrimoire()
+    {
+        if (isDialogActive) return;
+        if (grimoireUI != null) grimoireUI.Hide();
+        ShowMainMenuPanel();
+    }
+
     private void OnQuitClicked()
     {
         if (isDialogActive) return;
@@ -223,6 +292,10 @@ public class MainMenuManager : MonoBehaviour
     {
         if (mainMenuPanel != null) mainMenuPanel.SetActive(true);
         if (settingsPanel != null) settingsPanel.SetActive(false);
+        // ★ Шаг 3: страховка — главное меню не должно показываться поверх коллекции.
+        // Штатно grimoireUI уже скрыт вызывающим (BackToMainMenuFromGrimoire / Escape),
+        // но любой другой вызов ShowMainMenuPanel тоже обязан погасить панель коллекции.
+        if (grimoireUI != null) grimoireUI.Hide();
     }
 
     private void ShowSettingsPanel()

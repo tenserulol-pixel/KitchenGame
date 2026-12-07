@@ -37,9 +37,11 @@ public class CuttingCounter : BaseCounter, IHasProgress
 
                 // Плавно увеличиваем прогресс:
                 // - множитель от карт вроде "Нестабильная магия" (по умолчанию 1);
-                // - ★ множитель магазинного апгрейда «Руническая ступка» (1 или runicSpeedMultiplier).
+                // - ★ множитель магазинного апгрейда «Руническая ступка» (1 или runicSpeedMultiplier);
+                // - ★ v7 множитель карты «Сила ведьмы» (WitchPower) — усиливает ВСЕ
+                //   станции обработки: ступку, мойку и котёл.
                 float speedMultiplier = Player.Instance != null ? Player.Instance.GetCuttingSpeedMultiplier() : 1f;
-                cuttingProgress += Time.deltaTime * speedMultiplier * GetShopSpeedMultiplier();
+                cuttingProgress += Time.deltaTime * speedMultiplier * GetShopSpeedMultiplier() * GetWitchPowerMultiplier();
 
                 // Отправляем текущий прогресс в полоску UI
                 OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs
@@ -221,6 +223,10 @@ public class CuttingCounter : BaseCounter, IHasProgress
     }
 
     private float GetShopSpeedMultiplier() => isRunicUpgraded ? runicSpeedMultiplier : 1f;
+
+    /// <summary>★ v7: множитель карты «Сила ведьмы» (WitchPower). Без UpgradeManager (тестовые сцены) — 1.</summary>
+    private float GetWitchPowerMultiplier() =>
+        UpgradeManager.Instance != null ? UpgradeManager.Instance.GetWitchPowerMultiplier() : 1f;
 
     private bool HasRecipeWithInput(KitchenObjectSO inputkitchenObjectSO)
     {

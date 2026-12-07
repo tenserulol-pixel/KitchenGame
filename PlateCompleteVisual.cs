@@ -22,11 +22,31 @@ private void PlateKitchenObject_OnIngredientAdded(object sender,PlateKitchenObje
     {
         foreach(KitchenObjectSO_GameObject kitchenObjectSOGameObject in kitchenObjectSOGameObjectList)
         {
-            if (kitchenObjectSOGameObject.kitchenObjectSO == e.kitchenObjectSO)
+            // ★ БАГФИКС: null-check — иконка может быть уничтожена (например, попала
+            // под чужую очистку), и SetActive на уничтоженном объекте даёт
+            // MissingReferenceException. Проверка в стиле ResetVisualForNewDay.
+            if (kitchenObjectSOGameObject.kitchenObjectSO == e.kitchenObjectSO
+                && kitchenObjectSOGameObject.gameObject != null)
             {
                 kitchenObjectSOGameObject.gameObject.SetActive(true);
             }
         }
         //e.kitchenObjectSO
+    }
+
+    /// <summary>
+    /// Конец дня: гасит ВСЕ визуальные иконки ингредиентов — тарелка снова чистая.
+    /// Вызывается из PlateKitchenObject.ClearContentsForNewDay (список содержимого
+    /// уже очищен там).
+    /// </summary>
+    public void ResetVisualForNewDay()
+    {
+        foreach(KitchenObjectSO_GameObject kitchenObjectSOGameObject in kitchenObjectSOGameObjectList)
+        {
+            if (kitchenObjectSOGameObject.gameObject != null)
+            {
+                kitchenObjectSOGameObject.gameObject.SetActive(false);
+            }
+        }
     }
 }

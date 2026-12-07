@@ -56,7 +56,9 @@ public class SinkCounter : BaseCounter, IHasProgress
         if (isWashing && HasKitchenObject())
         {
             // ★ Магазинный апгрейд «Очищенная вода»: мойка быстрее в purifyingSpeedMultiplier раз.
-            washProgress += Time.deltaTime * GetWashSpeed();
+            // ★ v7 Карта «Сила ведьмы» (WitchPower) — ускоряет мойку и остальные
+            // станции обработки (ступку, котёл).
+            washProgress += Time.deltaTime * GetWashSpeed() * GetWitchPowerMultiplier();
 
             OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs
             {
@@ -194,4 +196,8 @@ public class SinkCounter : BaseCounter, IHasProgress
     }
 
     private float GetWashSpeed() => isPurifyingUpgraded ? purifyingSpeedMultiplier : 1f;
+
+    /// <summary>★ v7: множитель карты «Сила ведьмы» (WitchPower). Без UpgradeManager (тестовые сцены) — 1.</summary>
+    private float GetWitchPowerMultiplier() =>
+        UpgradeManager.Instance != null ? UpgradeManager.Instance.GetWitchPowerMultiplier() : 1f;
 }

@@ -320,6 +320,9 @@ public class CustomerManager : MonoBehaviour
         // сразу после Instantiate, до первого Update — особенности подхватываются сразу.
         GameObject typePrefab = GetPrefabForType(spawnType);
 
+        // НОМЕР КОМПАНИИ: один на всю волну (всем гостям группы).
+        int groupId = CustomerAI.TakeNextGroupId();
+
         List<CustomerAI> group = new List<CustomerAI>();
         for (int i = 0; i < groupSize; i++)
         {
@@ -341,6 +344,11 @@ public class CustomerManager : MonoBehaviour
             // CustomerAI (серия заказов призрака) читают его при посадке.
             customer.SetCustomerType(spawnType);
 
+            // КОМПАНИЯ: одна спавн-волна = один номер. Стол отличает по нему «своих»
+            // от подсаженных незнакомцев (стол знакомств): каскад ухода, зеркало
+            // кобольдов и уход после еды действуют только внутри компании.
+            customer.AssignGroupId(groupId);
+
             // Метка типа в имени — удобнее читать логи и искать гостей в иерархии.
             customerObject.name = $"{typePrefab.name}_{spawnType}";
 
@@ -349,6 +357,14 @@ public class CustomerManager : MonoBehaviour
         }
 
         DiningTable table = FindAvailableTable(groupSize);
+
+        if (table == null)
+        {
+            // СТОЛ ЗНАКОМСТВ: свободных столов нет — пробуем подсадить небольшую группу
+            // к уже сидящим за «столом знакомств» (проверка лимита вариации и свободных
+            // стульев внутри CanJoinGroup). Не подошло ни то, ни другое — в очередь.
+            table = FindMergeableTable(groupSize);
+        }
 
         if (table == null)
         {
@@ -520,6 +536,13 @@ public class CustomerManager : MonoBehaviour
 
             int groupSize = group.Count;
             DiningTable table = FindAvailableTable(groupSize);
+
+            // СТОЛ ЗНАКОМСТВ: свободных столов нет — пробуем подсадить группу к сидящим.
+            if (table == null)
+            {
+                table = FindMergeableTable(groupSize);
+            }
+
             if (table == null) continue;
 
             // Нашли стол — сажаем. Нужно занять стулья до OccupyTable, иначе между
@@ -575,6 +598,31 @@ public class CustomerManager : MonoBehaviour
     }
 
     public bool HasFreeTable(int groupSize) => FindAvailableTable(groupSize) != null;
+
+    /// <summary>
+    /// ★ «Стол знакомств»: ищет ЗАНЯТЫЙ стол с разрешённой досадкой (mergeMaxGroupSize &gt; 0),
+    /// куда можно подсадить группу. Вызывается ТОЛЬКО после неудачи FindAvailableTable —
+    /// свободный стол всегда предпочтительнее (группа занимает стол целиком).
+    /// </summary>
+    private DiningTable FindMergeableTable(int groupSize)
+    {
+        for (int i = allTables.Count - 1; i >= 0; i--)
+        {
+            DiningTable table = allTables[i];
+
+            if (table == null)
+            {
+                allTables.RemoveAt(i);
+                continue;
+            }
+
+            if (table.CanJoinGroup(groupSize))
+            {
+                return table;
+            }
+        }
+        return null;
+    }
 
     public List<CustomerAI> GetCustomers() => customerList;
 
@@ -739,6 +787,34 @@ public class CustomerManager : MonoBehaviour
 
         Debug.Log($"[CustomerManager] Базовый макс. клиентов уменьшен на {amount}. " +
                   $"Теперь: {baseMaxCustomers} (с учётом дня: {maxCustomers}).");
+    }
+
+    /// <summary>
+    /// ★ Карта «Ночь призраков» (GhostNight): УМНОЖАЕТ вес спавна призраков
+    /// (ghostWeight), — ночью нечисть идёт охотнее, а каждый призрак делает
+    /// серию заказов подряд (CustomerAI.ghostConsecutiveOrders), так что за
+    /// то же число групп день приносит заметно больше заказов.
+    ///
+    /// Множитель (а не прибавка) — чтобы эффект масштабировался с любым
+    /// настроенным в инспекторе весом. Отрицательный/нулевой множитель
+    /// игнорируется: обнуление веса сломало бы появление призраков навсегда.
+    ///
+    /// Идемпотентность восстановления не требуется отдельно: ApplyEffect в
+    /// restoring-режиме вызывается ровно один раз за загрузку сцены поверх
+    /// дефолтного веса из инспектора — как и у остальных аддитивных карт.
+    /// </summary>
+    public void MultiplyGhostWeight(float factor)
+    {
+        if (factor <= 0f)
+        {
+            Debug.LogWarning($"[CustomerManager] MultiplyGhostWeight: множитель {factor} отклонён (должен быть > 0).");
+            return;
+        }
+
+        ghostWeight = Mathf.Max(0f, ghostWeight * factor);
+
+        Debug.Log($"[CustomerManager] Вес призраков умножен на {factor:0.##}. " +
+                  "Теперь призраки приходят чаще.");
     }
 
     public float GetDailyProgressNormalized() => dailyGroupTarget > 0 ? (float)groupsSpawnedToday / dailyGroupTarget : 1f;

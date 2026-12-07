@@ -42,6 +42,7 @@ public class GameLoopManager : MonoBehaviour
         CountdownToStart,   // Обратный отсчет перед началом дня (3... 2... 1... День начался!)
         GamePlaying,        // Рабочий день: идет время, приходят гости
         DayResults,         // Конец дня: показывается статистика доходов, расходов и штрафов
+        Victory,            // ★ Шаг 2: день victoryDay завершён — забег выигран
         GameOver            // Окончательный проигрыш (например, если штрафы превысили лимит)
     }
 
@@ -60,6 +61,14 @@ public class GameLoopManager : MonoBehaviour
     [Header("Условие поражения")]
     [Tooltip("Если за одну смену уходит недовольными больше этого числа клиентов — игра окончена")]
     [SerializeField] private int maxAngryCustomersPerDay = 5;
+
+    [Header("★ Шаг 2: Победа и Бесконечная ночь")]
+    [Tooltip("Завершение этого дня — победа в забеге. После экрана победы предлагается «Бесконечная ночь» — дни растут без предела")]
+    [SerializeField] private int victoryDay = 15;
+
+    // True, если забег продолжается после победы (Бесконечная ночь). В сейв НЕ пишется:
+    // восстанавливается при загрузке из currentDay > victoryDay (после победы день уже больше).
+    private bool isEndlessRun;
 
     private int totalGold = 0; // Накопленное золото (всего у игрока)
     private int goldEarnedToday = 0; // Заработано золота за сегодня
@@ -124,7 +133,13 @@ public class GameLoopManager : MonoBehaviour
         currentDay = save.currentDay;
         totalGold = save.totalGold;
 
-        Debug.Log($"[GameLoop] Загружено сохранение: день {currentDay}, золота {totalGold}.");
+        // ★ Шаг 2: день в сейве больше victoryDay — значит игрок уже победил и
+        // продолжил в Бесконечную ночь (вышел на экране победы или в бесконечной
+        // подготовке). Отдельный флаг в сейв не пишем — выводим его из дня.
+        isEndlessRun = currentDay > victoryDay;
+
+        Debug.Log($"[GameLoop] Загружено сохранение: день {currentDay}, золота {totalGold}" +
+                  (isEndlessRun ? ", Бесконечная ночь." : "."));
     }
 
     private void Start()
@@ -217,6 +232,10 @@ public class GameLoopManager : MonoBehaviour
                 if (countdownToStartTimer <= 0f)
                 {
                     state = State.GamePlaying;
+                    // ★ Шаг 1 (метапрогрессия): день N начал играть — обновляем «самый дальний
+                    // достигнутый день». Включает день, на котором игрок потом умрёт
+                    // (FinishActiveDay для него не отработает, но в мету он уже попал).
+                    MetaProgress.OnDayStarted(currentDay);
                     OnStateChanged?.Invoke(this, EventArgs.Empty);
                 }
                 break;
@@ -236,6 +255,20 @@ public class GameLoopManager : MonoBehaviour
                 if (Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.Return))
                 {
                     StartNextDayPreparation();
+                }
+                else if (Input.GetKeyDown(KeyCode.Escape))
+                {
+                    QuitToMainMenu(saveProgress: true);
+                }
+                break;
+
+            case State.Victory:
+                // ★ Шаг 2: экран победы. Enter/Space — продолжить в Бесконечную ночь,
+                // Escape — в меню с сохранением («Продолжить» вернёт в бесконечный день).
+                // «Новый забег» — только кнопкой на панели (чтобы случайно не сбросить).
+                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.Space))
+                {
+                    StartEndlessMode();
                 }
                 else if (Input.GetKeyDown(KeyCode.Escape))
                 {
@@ -320,13 +353,47 @@ public class GameLoopManager : MonoBehaviour
         int netProfit = goldEarnedToday - goldLostToday;
         totalGold = Mathf.Max(0, totalGold + netProfit);
 
+        // ★ Шаг 1 (метапрогрессия): завершённый день идёт в накопительную статистику.
+        // currentDay здесь — ещё завершаемый день (инкремент ниже). Золото дня и
+        // чистота (failedDeliveriesToday == 0) учтятся в MetaStatsData.
+        MetaProgress.OnDayCompleted(currentDay, goldEarnedToday, successfulDeliveriesToday, failedDeliveriesToday);
+
         // ★ v3: день завершён → инкрементируем счётчик СРАЗУ ЗДЕСЬ, а не при нажатии
         // Space/Enter на экране итогов (как было в StartNextDayPreparation).
         // Раньше любое сохранение после завершения дня писало СТАРЫЙ день, и после
         // «Продолжить» игрок начинал уже пройденный день заново. Теперь currentDay
         // всегда означает «день, который предстоит играть», и любой выход из игры
         // (итоги, подготовка следующего дня) сохраняет корректный день.
+        int completedDay = currentDay;
         currentDay++;
+
+        // ★ Шаг 2: Бесконечная ночь — каждый завершённый бесконечный день обновляет
+        // мета-рекорд (bestEndlessDay, его читают условия типа EndlessDayReached).
+        if (isEndlessRun)
+        {
+            MetaProgress.OnEndlessDayReached(completedDay);
+        }
+
+        // ★ Шаг 2: ПОБЕДА — завершён день victoryDay, и этот забег ещё не побеждал:
+        // вместо экрана итогов — победа (с неё предлагается Бесконечная ночь).
+        // Второй победы в одном забеге не бывает: после StartEndlessMode isEndlessRun = true.
+        if (!isEndlessRun && completedDay >= victoryDay)
+        {
+            state = State.Victory;
+
+            // Забег выигран — в мета-сейв (victories++, hasWonOnce, веха «Первая победа»).
+            // partialGoldToday = 0: золото завершённого дня уже учтено в OnDayCompleted.
+            MetaProgress.OnRunEnded(victory: true, partialGoldToday: 0);
+
+            // Сохраняем день УЖЕ БОЛЬШЕ victoryDay: если выйти прямо на экране победы —
+            // «Продолжить» вернёт в Бесконечную ночь (см. вывод флага в LoadProgressFromSaveIfAvailable).
+            SaveCurrentProgress();
+
+            OnStateChanged?.Invoke(this, EventArgs.Empty);
+            Debug.Log($"[GameLoop] ПОБЕДА: день {completedDay} завершён — забег выигран! " +
+                      "Enter — Бесконечная ночь, Escape — в меню.");
+            return;
+        }
 
         // Сохраняем прогресс в SaveManager — на случай, если игрок закроет игру
         // прямо здесь, на экране результатов, не переходя на следующий день.
@@ -541,6 +608,17 @@ public class GameLoopManager : MonoBehaviour
         state = State.GameOver;
         OnStateChanged?.Invoke(this, EventArgs.Empty);
 
+        // ★ Шаг 1 (метапрогрессия): забег окончен поражением. Незавершённый день
+        // смерти тоже отдаёт своё золото в накопительную статистику (FinishActiveDay
+        // для него не звали). Мета-сейв НЕ стирается — только сейв забега (ниже).
+        // ★ Шаг 2: в Бесконечной ночи день смерти тоже идёт в рекорд (bestEndlessDay) —
+        // это день, на котором забег оборвался.
+        if (isEndlessRun)
+        {
+            MetaProgress.OnEndlessDayReached(currentDay);
+        }
+        MetaProgress.OnRunEnded(victory: false, partialGoldToday: goldEarnedToday);
+
         // При поражении очищаем сохранение — игрок не должен иметь возможность
         // "Продолжить" после проигрыша. Иначе он бы перезагружался прямо перед
         // тем моментом, который его и убил, и попадал в бесконечный цикл game over.
@@ -606,7 +684,12 @@ public class GameLoopManager : MonoBehaviour
     public bool IsGamePlaying() => state == State.GamePlaying;
     public bool IsCountdownToStartActive() => state == State.CountdownToStart;
     public bool IsDayResultsActive() => state == State.DayResults;
+    public bool IsVictoryActive() => state == State.Victory;
     public bool IsGameOver() => state == State.GameOver;
+
+    // ★ Шаг 2: для UI (экран победы, тексты GameOver в бесконечном режиме).
+    public bool IsEndlessRun() => isEndlessRun;
+    public int GetVictoryDay() => victoryDay;
 
     // Геттеры для UI
     public int GetCurrentDay() => currentDay;
@@ -637,6 +720,41 @@ public class GameLoopManager : MonoBehaviour
     /// </summary>
     private void RestartEntireGame()
     {
+        QuitToMainMenu(saveProgress: false);
+    }
+
+    /// <summary>
+    /// ★ Шаг 2: «Бесконечная ночь» — продолжение выигранного забега без финишной
+    /// черты. Вызывается Enter/Space на экране победы и кнопкой панели.
+    /// День уже инкрементирован (victoryDay + 1); сложность продолжает масштабироваться
+    /// по дню (CustomerManager читает GetCurrentDay), гримуар продолжает выдавать
+    /// черновик на каждый новый день (OnDayChanged).
+    /// </summary>
+    public void StartEndlessMode()
+    {
+        if (state != State.Victory) return;
+
+        isEndlessRun = true;
+        ResetDayStats();
+        state = State.DayPreparation;
+
+        OnDayChanged?.Invoke(this, EventArgs.Empty);
+        OnStateChanged?.Invoke(this, EventArgs.Empty);
+
+        Debug.Log($"[GameLoop] БЕСКОНЕЧНАЯ НОЧЬ: день {currentDay}. Забег без финишной черты — дни растут без предела.");
+    }
+
+    /// <summary>
+    /// ★ Шаг 2: «Новый забег» на экране победы. Сейв забега стирается (чтобы
+    /// «Продолжить» не предлагал уже выигранный забег), выход в главное меню.
+    /// Мета-сейв (статистика, открытия) не трогается.
+    /// </summary>
+    public void StartNewRun()
+    {
+        if (SaveManager.Instance != null)
+        {
+            SaveManager.Instance.ClearSave();
+        }
         QuitToMainMenu(saveProgress: false);
     }
 

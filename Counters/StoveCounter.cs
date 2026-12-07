@@ -34,6 +34,17 @@ public class StoveCounter : BaseCounter, IHasProgress
         public State state;
     }
 
+    // ★ Иконки содержимого котла: событие на каждое изменение списка ингредиентов
+    // (добавлен ингредиент / список поглощён варкой / сброс, в т.ч. на конец дня).
+    // Слушатель — CauldronContentsVisual (дочерний объект-визуал на префабе котла).
+    public event EventHandler<OnIngredientsChangedEventArgs> OnIngredientsChanged;
+
+    public class OnIngredientsChangedEventArgs : EventArgs
+    {
+        // Текущий список ингредиентов на момент события (читать только в обработчике).
+        public IReadOnlyList<KitchenObjectSO> ingredients;
+    }
+
     public enum State
     {
         Empty,           // Котёл пуст, можно класть ингредиенты
@@ -248,6 +259,9 @@ public class StoveCounter : BaseCounter, IHasProgress
                 // Добавляем ингредиент в список
                 currentIngredients.Add(playerObject);
                 player.GetKitchenObject().DestroySelf();
+
+                // ★ Иконки содержимого котла (CauldronContentsVisual) обновляются по событию
+                NotifyIngredientsChanged();
 
                 // Проверяем, собран ли полный рецепт
                 FryingRecipeSO matchedRecipe = FindMatchingRecipe();
@@ -474,6 +488,7 @@ public class StoveCounter : BaseCounter, IHasProgress
 
         // Очищаем список ингредиентов (они "поглощены" выходным блюдом)
         currentIngredients.Clear();
+        NotifyIngredientsChanged();
         stirringProgress = 0f;
         brewingTimer = 0f;
         burningTimer = 0f;
@@ -508,7 +523,11 @@ public class StoveCounter : BaseCounter, IHasProgress
     /// </summary>
     private void ResetCauldron()
     {
-        currentIngredients.Clear();
+        if (currentIngredients.Count > 0)
+        {
+            currentIngredients.Clear();
+            NotifyIngredientsChanged();
+        }
         activeRecipe = null;
         burningRecipe = null;
         stirringProgress = 0f;
@@ -550,6 +569,55 @@ public class StoveCounter : BaseCounter, IHasProgress
 
     public State GetState() => state;
 
+    private void NotifyIngredientsChanged()
+    {
+        OnIngredientsChanged?.Invoke(this, new OnIngredientsChangedEventArgs
+        {
+            ingredients = currentIngredients
+        });
+    }
+
+    /// <summary>
+    /// Текущие ингредиенты в котле (только для чтения) — для визуала-иконок и UI.
+    /// </summary>
+    public IReadOnlyList<KitchenObjectSO> GetCurrentIngredients() => currentIngredients;
+
+    /// <summary>
+    /// ★ Конец дня (GameLoopManager.ResetDishesForNewDay): полный сброс котла.
+    /// Готовое/сгоревшее блюдо исчезает, недоваренные ингредиенты пропадают,
+    /// прогресс перемешивания/варки обнуляется. Без сброса котёл навсегда
+    /// оставался бы в Done/Burned с пустой точкой спавна: блюдо уничтожала
+    /// шаг 5 очистки, а состояние висело (забрать уже нечего, сброс не наступал).
+    /// Иконки содержимого (CauldronContentsVisual) гаснут сами — по событию
+    /// OnIngredientsChanged.
+    /// </summary>
+    public void ResetForNewDay()
+    {
+        if (HasKitchenObject())
+        {
+            GetKitchenObject().DestroySelf();
+        }
+
+        if (currentIngredients.Count > 0)
+        {
+            currentIngredients.Clear();
+            NotifyIngredientsChanged();
+        }
+
+        activeRecipe = null;
+        burningRecipe = null;
+        stirringProgress = 0f;
+        brewingTimer = 0f;
+        burningTimer = 0f;
+        pendingExtraStirs = 0;
+        isPlayerStirring = false;
+        state = State.Empty;
+        NotifyStateChanged();
+        NotifyProgressChanged(0f);
+
+        Debug.Log($"[StoveCounter] '{name}': смена закончилась — котёл сброшен и вычищен.");
+    }
+
     /// <summary>
     /// ★ Магазинный апгрейд «Вечный огонь» (ShopManager → UpgradeEffect.EternalFire).
     /// Идемпотентен: повторный вызов (восстановление сохранения) ничего не ломает.
@@ -567,11 +635,15 @@ public class StoveCounter : BaseCounter, IHasProgress
     }
 
     // Быстрый огонь: множитель скорости перемешивания/варки (1.0 = база),
-    // ★ умноженный на магазинный апгрейд «Вечный огонь», если он куплен.
+    // ★ умноженный на магазинный апгрейд «Вечный огонь», если он куплен,
+    // ★ v7 умноженный на карту «Сила ведьмы» (WitchPower) — она ускоряет
+    // и ступку с мойкой тоже, но своим отдельным множителем.
     private float GetCookSpeed()
     {
         float cardMultiplier = UpgradeManager.Instance != null ? UpgradeManager.Instance.GetCookSpeedMultiplier() : 1f;
-        return cardMultiplier * (isEternalFireUpgraded ? eternalFireSpeedMultiplier : 1f);
+        float witchMultiplier = UpgradeManager.Instance != null ? UpgradeManager.Instance.GetWitchPowerMultiplier() : 1f;
+
+        return cardMultiplier * witchMultiplier * (isEternalFireUpgraded ? eternalFireSpeedMultiplier : 1f);
     }
 
     // Быстрый огонь: множитель скорости сгорания (1.0 = база)

@@ -3,7 +3,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 
-public class DiningTable : BaseCounter
+public class DiningTable : BaseCounter, IHasProgress
 {
     public enum TableState
     {
@@ -14,6 +14,13 @@ public class DiningTable : BaseCounter
 
     public event EventHandler OnStateChanged;
 
+    // === IHasProgress: прогресс-бар ЧИСТКИ ГРЯЗИ ===
+    // Стреляет только пока игрок оттирает грязь зажатием F. ProgressBarUI,
+    // прикреплённый к префабу грязи (hasProgressGameObject = объект стола),
+    // покажет полоску уборки. Если бар не прикреплён — событие просто
+    // никому не уходит, механика работает и без UI.
+    public event EventHandler<IHasProgress.OnProgressChangedEventArgs> OnProgressChanged;
+
     [Header("Настройки стульев")]
     [SerializeField] private Chair[] chairs;
 
@@ -23,6 +30,61 @@ public class DiningTable : BaseCounter
     [Header("Настройки Грязной Посуды")]
     [SerializeField] private KitchenObjectSO dirtyPlateKitchenObjectSO; // Ссылка на Scriptable Object грязной тарелки
     [SerializeField] private Transform dirtyPlateVisualPrefab; // Префаб визуальной модели тарелки для стопки
+
+    // === ГРЯЗЬ НА СТОЛЕ (новая механика) ===
+    // После того как гость СЪЕЛ блюдо, стол с шансом, ЗАДАННЫМ У БЛЮДА
+    // (RecipeSO.dirtChance — у каждого блюда свой), может испачкаться:
+    // на столешнице появляется префаб грязи. Гость выигрывает свой бросок
+    // в момент НАЧАЛА еды (CustomerAI.DeliverOrder → RegisterDirtRoll),
+    // но грязь материализуется, когда вся компания уйдёт
+    // (OnCustomerLeft) — чистить стол под сидящими нельзя.
+    //
+    // Уборка: ЗАЖАТЬ F (InteractAlternate) рядом со столом — тот же способ,
+    // что у лужи (Puddle), мойки (SinkCounter) и резки (CuttingCounter).
+    // Прогресс сохраняется, если отпустить кнопку на полпути (как у резки).
+    // Пока грязь не оттерта — стол не принимает новых гостей.
+    [Header("Грязь на столе (шанс задаётся у блюда: RecipeSO.dirtChance)")]
+    [Tooltip("Префаб грязи — спавнится на столешнице, когда сработал шанс блюда. " +
+             "Оттирается зажатием F. Если не назначен — стол становится «невидимо " +
+             "грязным»: посадка всё равно заблокирована, оттирать можно вслепую.")]
+    [SerializeField] private Transform dirtVisualPrefab;
+    [Tooltip("Сколько секунд нужно держать F, чтобы оттереть грязь")]
+    [SerializeField, Min(0.5f)] private float cleanDirtTime = 2f;
+
+    private bool dirtPending;               // бросок текущей группы выпал на грязь
+    private bool hasDirtVisual;             // грязь реально стоит на столе (в т.ч. «невидимая» без префаба)
+    private GameObject dirtVisualInstance;  // заспавненный визуал грязи (null, если префаба нет)
+    private float cleanProgress;            // прогресс оттирания зажатием F
+    private bool isBeingCleaned;            // игрок сейчас держит F на грязном столе
+
+    // === ВАРИАЦИИ СТОЛОВ (настраиваются на ПРЕФАБЕ — как autoStir у котла,
+    // флаги переживают сохранение: FurnitureSaveUtility восстанавливает стол
+    // инстанцированием префаба, и все значения приедут вместе с ним) ===
+    // 1. «Уютный стол» — терпение гостей длиннее (patienceMultiplier),
+    //    но и трапеза длится дольше (eatingTimeMultiplier): стол дольше занят.
+    // 2. «Стол знакомств» (mergeMaxGroupSize > 0) — небольшие группы и одиночки
+    //    ДОСАЖИВАЮТСЯ к уже сидящим, если свободных стульев хватает. Каскад ухода
+    //    («один уходит — все уходят») при этом утягивает только СОБСТВЕННУЮ компанию
+    //    уходящего (см. OnCustomerLeft) — незнакомцы доедают спокойно.
+    // 3. «Стол аскета» (maxOrdersPerVisit = 1) — повторные заказы запрещены:
+    //    призрак сделает один заказ вместо серии, обычные гости и так заказывают один.
+    [Tooltip("УЮТНЫЙ СТОЛ: во сколько раз длиннее терпение гостей за этим столом (1.5 = +50% к времени ожидания)")]
+    [SerializeField, Range(0.5f, 3f)] private float patienceMultiplier = 1f;
+    [Tooltip("УЮТНЫЙ СТОЛ: во сколько раз дольше гости едят после подачи (1.5 = трапеза в полтора раза дольше — стол дольше занят)")]
+    [SerializeField, Range(0.5f, 3f)] private float eatingTimeMultiplier = 1f;
+    [Tooltip("СТОЛ ЗНАКОМСТВ: разрешить досадку — к сидящим подсаживаются небольшие группы, если свободных стульев хватает. 0 = досадка выключена; N = к столу подсаживаются группы не больше N человек")]
+    [SerializeField, Min(0)] private int mergeMaxGroupSize = 0;
+    [Tooltip("СТОЛ АСКЕТА: максимум заказов за визит (0 = без ограничений). 1 = повторные заказы запрещены")]
+    [SerializeField, Min(0)] private int maxOrdersPerVisit = 0;
+
+    /// <summary>★ Уютный стол: множитель терпения гостей (читает CustomerAI при посадке и в серии призрака).</summary>
+    public float GetPatienceMultiplier() => Mathf.Max(0.1f, patienceMultiplier);
+
+    /// <summary>★ Уютный стол: множитель длительности трапезы (читает CustomerAI в StartEating).</summary>
+    public float GetEatingTimeMultiplier() => Mathf.Max(0.1f, eatingTimeMultiplier);
+
+    /// <summary>★ Стол аскета: максимум заказов за визит, 0 = без ограничений (читает CustomerAI в SitDown).</summary>
+    public int GetMaxOrdersPerVisit() => Mathf.Max(0, maxOrdersPerVisit);
 
     private TableState tableState;
 
@@ -192,6 +254,62 @@ public class DiningTable : BaseCounter
         return tableState == TableState.Free && chairs.Length >= groupSize && dirtyPlatesCount == 0;
     }
 
+    /// <summary>
+    /// ★ «Стол знакомств»: можно ли подсадить группу к уже сидящим.
+    /// Досадка разрешена только на ЗАНЯТОМ столе с этой вариацией (свободный стол
+    /// идёт через обычный путь CanAccommodateGroup), без грязной посуды, если
+    /// размер подсаживаемой группы не превышает лимит вариации и стульев хватает.
+    /// </summary>
+    public bool CanJoinGroup(int groupSize)
+    {
+        return mergeMaxGroupSize > 0
+            && tableState == TableState.Occupied
+            && dirtyPlatesCount == 0
+            && groupSize <= mergeMaxGroupSize
+            && CountFreeChairs() >= groupSize;
+    }
+
+    private int CountFreeChairs()
+    {
+        int free = 0;
+        foreach (Chair chair in chairs)
+        {
+            if (chair != null && !chair.IsOccupied()) free++;
+        }
+        return free;
+    }
+
+    /// <summary>
+    /// ★ «Стол знакомств»: досадка группы к уже сидящим. Стол НЕ очищается и НЕ
+    /// переинициализируется — новая компания дописывается в список сидящих, стулья
+    /// раздаются через тот же SeatCustomers, а pendingSeatCount увеличивается на
+    /// размер новой компании (когда её последний гость сядет, счётчик снова дойдёт
+    /// до нуля — но «Большие порции» уже отработали для этой посадки стола и
+    /// ранний выход по extraPortionsRegistered не даст бросить второй раз).
+    /// Возвращает true, если досадка удалась (CustomerManager после этого НЕ ищет
+    /// другой стол и не отправляет группу в очередь).
+    /// </summary>
+    public bool JoinTable(List<CustomerAI> customers)
+    {
+        if (customers == null || customers.Count == 0) return false;
+
+        if (!CanJoinGroup(customers.Count))
+        {
+            Debug.Log($"[DiningTable] '{name}': досадка группы из {customers.Count} отклонена " +
+                      $"(вариация выключена / стол не занят / грязный / мало стульев или лимит {mergeMaxGroupSize}).");
+            return false;
+        }
+
+        pendingSeatCount += customers.Count;
+        currentCustomers.AddRange(customers);
+        SetOccupied();
+        SeatCustomers(customers);
+
+        Debug.Log($"[DiningTable] «Стол знакомств»: к '{name}' подсели {customers.Count} чел. " +
+                  $"(за столом теперь {currentCustomers.Count}).");
+        return true;
+    }
+
     public void OccupyTable(List<CustomerAI> customers)
     {
         if (customers.Count > chairs.Length)
@@ -214,14 +332,24 @@ public class DiningTable : BaseCounter
         extraPortionsRegistered = false;
         extraPortionOrders.Clear();
 
+        // ГРЯЗЬ: новая группа — сбрасываем бросок предыдущей (страховка:
+        // обычно бросок уже отработал в OnCustomerLeft).
+        dirtPending = false;
+
         currentCustomers.AddRange(customers);
         SetOccupied();
+        SeatCustomers(customers);
+    }
 
-        // FIX: рассадка через GetFreeChair(), а не chairs[i]. Раньше стул выбирался
-        // строго по индексу: если стул остался помечен занятым от предыдущей группы
-        // (или был убран через E и массив пересобрался), гость получал «чужой» или
-        // де-факто недостижимый стул — и после 3 неудачных попыток уводил за собой
-        // всю группу через каскад OnCustomerLeft.
+    /// <summary>
+    /// Рассадка по свободным стульям (общая для OccupyTable и JoinTable).
+    /// FIX: через GetFreeChair(), а не chairs[i] — стул выбирается реально свободный,
+    /// а не по индексу: иначе после убранного через E стула или «залипшей» пометки
+    /// гость получал «чужой» или де-факто недостижимый стул и уводил за собой всю
+    /// компанию через каскад OnCustomerLeft.
+    /// </summary>
+    private void SeatCustomers(List<CustomerAI> customers)
+    {
         for (int i = 0; i < customers.Count; i++)
         {
             Chair freeChair = GetFreeChair();
@@ -239,33 +367,33 @@ public class DiningTable : BaseCounter
     {
         if (customer == null) return;
 
-        // === ТИП «КОБОЛЬД»: вся группа заказывает ОДНО блюдо ===
-        // Кобольды спавнятся только группой (CustomerManager.GetGroupSizeForType),
-        // поэтому за столом они всегда сидят со своими: currentCustomers[0] — первый
-        // севший член этой же группы. Зеркалим ДО добавления в список и ДО того,
-        // как SitDown покажет пузырь и зарегистрирует заказ — и визуал, и список
-        // заказов получат уже общий рецепт.
-        // Карта «Общий заказ» при этом для кобольдов не нужна — они и так всегда
-        // берут общий заказ, поэтому карта зеркалит только остальных.
+        // === ТИП «КОБОЛЬД»: вся КОМПАНИЯ заказывает ОДНО блюдо ===
+        // Зеркало берётся от первого севшего члена СВОЕЙ компании (SameGroupAs):
+        // на обычном столе все сидящие — одна группа (поведение как раньше), а на
+        // «столе знакомств» рядом могут сидеть незнакомцы — кобольд у них заказывать
+        // не должен. Если кобольд сел первым из своей компании — заказ уже выбран в
+        // SitDown, зеркалить нечего; его напарник найдёт его через SameGroupAs.
+        // Вызывается ДО добавления в список и ДО ShowOrder/AddOrderFromTable —
+        // и пузырь, и список заказов получат уже общий рецепт.
+        CustomerAI groupNeighbor = currentCustomers.Find(c => c != null && c.SameGroupAs(customer));
+
         if (customer.GetCustomerType() == CustomerAI.CustomerType.Kobold
-            && currentCustomers.Count > 0)
+            && groupNeighbor != null)
         {
-            customer.MirrorOrderFrom(currentCustomers[0]);
+            customer.MirrorOrderFrom(groupNeighbor);
         }
         // === КАРТА «Общий заказ» ===
         // С вероятностью value (0..1) гость берёт то же блюдо, что и первый севший
-        // за этот стол. Меняем заказ ДО добавления гостя в список и ДО того, как
-        // CustomerAI.SitDown покажет пузырь заказа и зарегистрирует его в
-        // DeliveryManager — визуал и список заказов получат уже согласованный рецепт.
-        // Синергия с «Большие порции»: зеркальная группа + доп. блюдо, скопированное
+        // член его же компании (на «столе знакомств» незнакомцы блюда не копируют).
+        // Синергия с «Большие порции»: зеркальная компания + доп. блюдо, скопированное
         // с заказов гостей = серия одинаковых блюд за один прогон по кухне.
-        else if (currentCustomers.Count > 0
+        else if (groupNeighbor != null
             && DeliveryManager.HasUpgrade(UpgradeEffectType.SameDishChance))
         {
             float mirrorChance = DeliveryManager.GetUpgradeValue(UpgradeEffectType.SameDishChance);
             if (UnityEngine.Random.value < mirrorChance)
             {
-                customer.MirrorOrderFrom(currentCustomers[0]);
+                customer.MirrorOrderFrom(groupNeighbor);
             }
         }
 
@@ -284,10 +412,14 @@ public class DiningTable : BaseCounter
     }
 
     /// <summary>
-    /// Вся группа села — регистрируем доп. блюда от карты «Большие порции».
-    /// Рецепт доп. блюда = заказ случайного уже сидящего гостя: игрок всегда может
-    /// его приготовить (этот рецепт кто-то уже заказал) и видно его в списке заказов.
-    /// Доп. блюдо НЕ имеет своего едока — при подаче просто потребляется в TryServe.
+    /// Вся группа села — бросаем «Большие порции»: с шансом value (0..1) ассета карты
+    /// столу добавляется РОВНО ОДНО доп. блюдо. Рецепт доп. блюда = заказ случайного
+    /// уже сидящего гостя: игрок всегда может его приготовить (этот рецепт кто-то уже
+    /// заказал) и видно его в списке заказов. Доп. блюдо НЕ имеет своего едока —
+    /// при подаче просто потребляется в TryServe.
+    /// Бросок ОДИН на группу: метод вызывается после посадки последнего гостя и
+    /// защищён флагом extraPortionsRegistered — состав блюд группы не «мигает»
+    /// и не перевыбирается, шанс либо сработал, либо нет.
     /// </summary>
     private void TryRegisterExtraPortions()
     {
@@ -297,8 +429,12 @@ public class DiningTable : BaseCounter
         if (!DeliveryManager.HasUpgrade(UpgradeEffectType.BigPortions)) return;
         if (DeliveryManager.Instance == null) return;
 
-        int extraCount = Mathf.Max(0, Mathf.RoundToInt(DeliveryManager.GetUpgradeValue(UpgradeEffectType.BigPortions)));
-        if (extraCount == 0) return;
+        // Шанс (0..1) живёт в value ассета карты — тултип строится из того же
+        // числа (UpgradeCardSO.GetEffectSummary), поэтому текст и эффект совпадают.
+        // Ассет со старой семантикой (value = 1) ведёт себя как раньше: +1 блюдо всегда.
+        float chance = Mathf.Clamp01(DeliveryManager.GetUpgradeValue(UpgradeEffectType.BigPortions));
+        if (chance <= 0f) return;
+        if (UnityEngine.Random.value >= chance) return;
 
         // Собираем заказы всех севших гостей
         List<RecipeSO> seatedOrders = new List<RecipeSO>();
@@ -316,16 +452,10 @@ public class DiningTable : BaseCounter
             return;
         }
 
-        string extraNames = "";
-        for (int i = 0; i < extraCount; i++)
-        {
-            RecipeSO extraRecipe = seatedOrders[UnityEngine.Random.Range(0, seatedOrders.Count)];
-            extraPortionOrders.Add(extraRecipe);
-            DeliveryManager.Instance.AddOrderFromTable(extraRecipe, this);
-            extraNames += (i > 0 ? ", " : "") + extraRecipe.RecipeName;
-        }
-
-        Debug.Log($"[DiningTable] «Большие порции»: столу '{name}' требуется ещё {extraCount} блюдо(а): {extraNames}.");
+        RecipeSO extraRecipe = seatedOrders[UnityEngine.Random.Range(0, seatedOrders.Count)];
+        extraPortionOrders.Add(extraRecipe);
+        DeliveryManager.Instance.AddOrderFromTable(extraRecipe, this);
+        Debug.Log($"[DiningTable] «Большие порции»: столу '{name}' нужно ещё одно блюдо: {extraRecipe.RecipeName} (шанс {chance * 100f:0}% сработал).");
     }
 
     /// <summary>
@@ -375,13 +505,15 @@ public class DiningTable : BaseCounter
         platelessCustomers.Remove(customer); // ★ пометку «ел без тарелки» уводим вместе с гостем
 
         // Защита: если СИДЯЩИЙ гость уходит (например, разозлился) — принудительно
-        // уводим всю оставшуюся группу. Отказавшегося от места «ходока» — не трогаем.
+        // уводим ТОЛЬКО ЕГО КОМПАНИЮ (одна спавн-волна = один groupId). На обычном
+        // столе все сидящие — одна группа, поведение как раньше; на «столе знакомств»
+        // чужая компания спокойно доедает. Отказавшегося от места «ходока» — не трогаем.
         if (pullWholeGroup && currentCustomers.Count > 0)
         {
             List<CustomerAI> remaining = new List<CustomerAI>(currentCustomers);
             foreach (CustomerAI remainingCustomer in remaining)
             {
-                if (remainingCustomer != null)
+                if (remainingCustomer != null && remainingCustomer.SameGroupAs(customer))
                 {
                     remainingCustomer.LeaveTable();
                 }
@@ -395,23 +527,36 @@ public class DiningTable : BaseCounter
             // КАРТЫ: сначала снимаем недоставленные доп. блюда — до переключения состояния
             CancelExtraPortions();
 
-            // Если хотя бы один клиент за столом успел покушать — стол становится грязным
+            // ГРЯЗЬ: выиграл ли хоть один съеденный блюдом бросок (RegisterDirtRoll).
+            bool hasDirt = dirtPending;
+
+            // Если хотя бы один клиент за столом успел покушать — посуда и/или грязь на столе
             if (finishedEatingCountCached > 0)
             {
                 // ★ Подача без тарелки: поевшие «голыми руками» посуды не оставляют —
-                // вычитаем их из стопки. Все ели без тарелки — стол сразу чистый.
+                // вычитаем их из стопки. Все ели без тарелки — посуды нет вовсе.
                 int dirtyPlates = Mathf.Max(0, finishedEatingCountCached - platelessFinishedEatingCount);
 
-                if (dirtyPlates > 0)
+                if (dirtyPlates > 0 || hasDirt)
                 {
                     SetDirty();
-                    // Стопка по количеству поевших НА ТАРЕЛКЕ
-                    // (доп. порции «Больших порций», поданные на тарелке, тоже оставляют посуду)
-                    SpawnDirtyPlatesStack(dirtyPlates);
+
+                    if (dirtyPlates > 0)
+                    {
+                        // Стопка по количеству поевших НА ТАРЕЛКЕ
+                        // (доп. порции «Больших порций», поданные на тарелке, тоже оставляют посуду)
+                        SpawnDirtyPlatesStack(dirtyPlates);
+                    }
+
+                    if (hasDirt)
+                    {
+                        SpawnDirtVisual();
+                    }
                 }
                 else
                 {
-                    // Ели только без тарелки (зелья и т.п.) — грязной посуды нет вовсе
+                    // Ели только без тарелки (зелья и т.п.), и грязь не выпала —
+                    // грязной посуды нет вовсе, стол сразу чистый
                     CleanTable();
                 }
 
@@ -420,9 +565,14 @@ public class DiningTable : BaseCounter
             }
             else
             {
-                // Если все ушли злыми и никто не ел, просто освобождаем стол без грязной посуды
+                // Если все ушли злыми и никто не ел — бросков грязи не было
+                // (RegisterDirtRoll вызывается только при старте еды) —
+                // просто освобождаем стол без грязной посуды
                 CleanTable();
             }
+
+            // Бросок текущей группы отработан — до следующей посадки
+            dirtPending = false;
         }
     }
 
@@ -441,18 +591,31 @@ public class DiningTable : BaseCounter
             }
         }
 
-        // Если абсолютно все сидящие за столом гости закончили кушать.
-        // ВАЖНО: доп. блюда «Больших порций» НЕ блокируют уход группы —
-        // если игрок не успел подать их до конца трапезы, заказы снимаются
-        // в CancelExtraPortions (упущенная выгода, но не софтлок).
-        if (finishedEatingCustomers.Count >= currentCustomers.Count && currentCustomers.Count > 0)
+        // Компания уходит, когда ВСЕ её сидящие члены поели. На обычном столе сидит
+        // одна компания — поведение как раньше; на «столе знакомств» компании уходят
+        // независимо: поевший одиночка не ждёт чужого соседа, который ещё ест.
+        // ВАЖНО: доп. блюда «Больших порций» НЕ блокируют уход — если игрок не успел
+        // подать их до конца трапезы, заказы снимаются в CancelExtraPortions
+        // (упущенная выгода, но не софтлок).
+        List<CustomerAI> companyMembers = currentCustomers.FindAll(c => c != null && c.SameGroupAs(customer));
+        bool companyDone = companyMembers.Count > 0;
+
+        foreach (CustomerAI member in companyMembers)
         {
-            List<CustomerAI> customersToLeave = new List<CustomerAI>(currentCustomers);
-            foreach (CustomerAI c in customersToLeave)
+            if (!finishedEatingCustomers.Contains(member))
+            {
+                companyDone = false;
+                break;
+            }
+        }
+
+        if (companyDone)
+        {
+            List<CustomerAI> membersToLeave = new List<CustomerAI>(companyMembers);
+            foreach (CustomerAI c in membersToLeave)
             {
                 c.LeaveTable();
             }
-            finishedEatingCustomers.Clear();
         }
     }
 
@@ -532,10 +695,13 @@ public class DiningTable : BaseCounter
         // совпал с одним из невыданных доп. блюд. Поданная НА ТАРЕЛКЕ доп. порция
         // оставляет после себя грязную тарелку (finishedEatingCountCached++),
         // поданная «голыми руками» — нет (platelessFinishedEatingCount++).
+        // ГРЯЗЬ: доп. блюдо тоже «съедают» — оно бросает свой кубик (dirtChance)
+        // наравне с обычными заказами.
         int extraIndex = extraPortionOrders.IndexOf(recipeSO);
         if (extraIndex >= 0)
         {
             extraPortionOrders.RemoveAt(extraIndex);
+            RegisterDirtRoll(recipeSO);
 
             // Поданная на тарелке доп. порция оставляет грязную тарелку,
             // поданная «голыми руками» — нет (как и у обычных гостей).
@@ -688,6 +854,11 @@ public class DiningTable : BaseCounter
         platelessFinishedEatingCount = 0;
         ClearDirtyPlatesVisuals();
 
+        // ГРЯЗЬ: полный сброс — пятно исчезает вместе с посудой (конец дня,
+        // оттерт игровой рукой или страховка перед новой группой)
+        dirtPending = false;
+        ClearDirtVisual();
+
         // КАРТЫ: страховка — на чистом столе не должно оставаться доп. блюд
         // (обычно они уже сняты в CancelExtraPortions; здесь это no-op)
         extraPortionOrders.Clear();
@@ -712,6 +883,147 @@ public class DiningTable : BaseCounter
     public int GetCustomerCount() => currentCustomers.Count;
     public List<CustomerAI> GetCustomers() => currentCustomers;
     public Chair[] GetChairs() => chairs;
+
+    // ======================================================================
+    // === ГРЯЗЬ НА СТОЛЕ: бросок блюда, спавн и уборка зажатием F ===
+    // ======================================================================
+
+    /// <summary>
+    /// ГРЯЗЬ: бросок на испачканье стола. У каждого блюда СВОЙ шанс —
+    /// RecipeSO.dirtChance (0 = блюдо никогда не пачкает). Вызывается из
+    /// CustomerAI.DeliverOrder в момент НАЧАЛА еды и из TryServe для доп. блюд
+    /// «Больших порций». Призрак еду не ест — стол не пачкает (серия заказов
+    /// уходит раньше блока еды).
+    /// Результат копится в dirtPending и материализуется (SpawnDirtVisual),
+    /// когда вся компания уйдёт — чистить стол под сидящими нельзя.
+    /// </summary>
+    public void RegisterDirtRoll(RecipeSO recipe)
+    {
+        if (recipe == null) return;
+
+        float chance = Mathf.Clamp01(recipe.dirtChance);
+        if (chance <= 0f) return;
+
+        if (UnityEngine.Random.value < chance)
+        {
+            dirtPending = true;
+            Debug.Log($"[DiningTable] '{name}': блюдо «{recipe.RecipeName}» испачкает стол " +
+                      $"(шанс {chance * 100f:0}% сработал). Грязь появится, когда гости уйдут.");
+        }
+    }
+
+    /// <summary>
+    /// ГРЯЗЬ: материализует накопленный бросок — стол переходит в Dirty и
+    /// принимает префаб грязи на столешницу. Без назначенного префаба работает
+    /// «невидимая» грязь: посадка заблокирована, уборка вслепую зажатием F.
+    /// </summary>
+    private void SpawnDirtVisual()
+    {
+        hasDirtVisual = true;
+        cleanProgress = 0f;
+        isBeingCleaned = false;
+
+        if (dirtVisualPrefab != null)
+        {
+            dirtVisualInstance = Instantiate(dirtVisualPrefab, GetKitchenObjectFollowTransform()).gameObject;
+            dirtVisualInstance.transform.localPosition = Vector3.zero;
+            Debug.Log($"[DiningTable] '{name}': на столешнице появилась грязь — оттирается зажатием F.");
+        }
+        else
+        {
+            Debug.LogWarning($"[DiningTable] '{name}': шанс грязи сработал, но dirtVisualPrefab не назначен — " +
+                             "стол стал «невидимо грязным» (посадка заблокирована, оттирается вслепую). " +
+                             "Назначь префаб грязи в инспекторе стола.");
+        }
+    }
+
+    /// <summary>
+    /// ГРЯЗЬ: стоит ли на столе пятно (в т.ч. «невидимое» без префаба).
+    /// Читается Player.GetHoldTarget — зажатие F включается ТОЛЬКО на грязном столе.
+    /// </summary>
+    public bool HasDirt() => hasDirtVisual;
+
+    /// <summary>
+    /// ГРЯЗЬ: зажатие F рядом со столом. Вызывается из Player.UpdateHoldStates
+    /// каждый кадр — тем же способом, что SetCleaningState у Puddle,
+    /// SetWashingState у SinkCounter и SetCuttingState у CuttingCounter.
+    /// Отпустил кнопку на полпути — прогресс сохраняется (как у резки).
+    /// </summary>
+    public void SetCleaningState(bool isHeld)
+    {
+        isBeingCleaned = isHeld && hasDirtVisual;
+    }
+
+    /// <summary>
+    /// ГРЯЗЬ: оттерта — пятно исчезает. Если на столе ещё стоит стопка грязной
+    /// посуды, стол остаётся в Dirty до разборки стопки; иначе CleanTable()
+    /// возвращает стол в Free и зовёт очередь.
+    /// </summary>
+    public void ClearDirt()
+    {
+        if (!hasDirtVisual) return;
+
+        ClearDirtVisual();
+
+        Debug.Log($"[DiningTable] '{name}': грязь оттерта зажатием F.");
+
+        if (dirtyPlatesCount > 0)
+        {
+            // Посуда ещё стоит — стол остаётся Dirty до разборки стопки,
+            // но пятна уже нет. Бар чистки гасится (0f внутри ClearDirtVisual).
+        }
+        else
+        {
+            // Посуды нет — стол полностью чист: CleanTable сам уведомит очередь
+            // через NotifyTableBecameAvailable.
+            CleanTable();
+        }
+    }
+
+    /// <summary>ГРЯЗЬ: снимает пятно и гасит прогресс-бар чистки.</summary>
+    private void ClearDirtVisual()
+    {
+        hasDirtVisual = false;
+        isBeingCleaned = false;
+        cleanProgress = 0f;
+
+        if (dirtVisualInstance != null)
+        {
+            Destroy(dirtVisualInstance);
+            dirtVisualInstance = null;
+        }
+
+        // Бар чистки: принудительно 0f → ProgressBarUI вызовет Hide()
+        OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs
+        {
+            progressNormalized = 0f
+        });
+    }
+
+    /// <summary>
+    /// ГРЯЗЬ: таймер оттирания зажатием F — копия Update у Puddle.
+    /// Прогресс растёт только пока isBeingCleaned (SetCleaningState),
+    /// полупрогресс не теряется при отпускании кнопки.
+    /// </summary>
+    private void Update()
+    {
+        if (!isBeingCleaned || !hasDirtVisual)
+        {
+            return;
+        }
+
+        cleanProgress += Time.deltaTime;
+
+        OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs
+        {
+            progressNormalized = cleanDirtTime > 0f ? Mathf.Clamp01(cleanProgress / cleanDirtTime) : 1f
+        });
+
+        if (cleanProgress >= cleanDirtTime)
+        {
+            ClearDirt();
+        }
+    }
 
     /// <summary>Сколько доп. блюд «Больших порций» ещё не подано на этот стол.</summary>
     public int GetExtraPortionsRemaining() => extraPortionOrders.Count;

@@ -39,6 +39,20 @@ public class GameUIManager : MonoBehaviour
     [Tooltip("Кнопка выхода в главное меню с экрана результатов дня. Может быть null — тогда работает только Escape.")]
     [SerializeField] private UnityEngine.UI.Button quitToMenuButton;
 
+    [Header("★ Шаг 2: Элементы панели победы (Victory)")]
+    [Tooltip("Панель экрана победы. Пока не собрана — может быть null: экран просто не покажется (ошибок не будет)")]
+    [SerializeField] private GameObject victoryPanel;
+    [SerializeField] private TextMeshProUGUI victoryTitleText;
+    [SerializeField] private TextMeshProUGUI victoryStatsText;
+    [Tooltip("Строка-подсказка на экране победы. Может быть null")]
+    [SerializeField] private TextMeshProUGUI victoryHintText;
+    [Tooltip("Кнопка «Бесконечная ночь». Может быть null — тогда работает Enter/Space")]
+    [SerializeField] private UnityEngine.UI.Button victoryEndlessButton;
+    [Tooltip("Кнопка «Новый забег» — стирает сейв выигранного забега. Может быть null")]
+    [SerializeField] private UnityEngine.UI.Button victoryNewRunButton;
+    [Tooltip("Кнопка «В меню» с сохранением (Продолжить вернёт в бесконечный день). Может быть null")]
+    [SerializeField] private UnityEngine.UI.Button victoryQuitButton;
+
     [Header("Элементы панели поражения (Game Over)")]
     [SerializeField] private TextMeshProUGUI gameOverReasonText;
     [Tooltip("Кнопка выхода в главное меню с экрана Game Over. Может быть null — тогда работает только Escape/R.")]
@@ -81,6 +95,39 @@ public class GameUIManager : MonoBehaviour
             });
         }
 
+        // ★ Шаг 2: кнопки экрана победы. Все действия дублируются клавишами
+        // (Enter/Space — бесконечная ночь, Escape — в меню), кнопки — для мыши.
+        if (victoryEndlessButton != null)
+        {
+            victoryEndlessButton.onClick.AddListener(() =>
+            {
+                if (GameLoopManager.Instance != null)
+                {
+                    GameLoopManager.Instance.StartEndlessMode();
+                }
+            });
+        }
+        if (victoryNewRunButton != null)
+        {
+            victoryNewRunButton.onClick.AddListener(() =>
+            {
+                if (GameLoopManager.Instance != null)
+                {
+                    GameLoopManager.Instance.StartNewRun();
+                }
+            });
+        }
+        if (victoryQuitButton != null)
+        {
+            victoryQuitButton.onClick.AddListener(() =>
+            {
+                if (GameLoopManager.Instance != null)
+                {
+                    GameLoopManager.Instance.QuitToMainMenu(saveProgress: true);
+                }
+            });
+        }
+
         // Первоначальное обновление интерфейса при старте сцены
         UpdateUIState();
         UpdateGoldUI(GameLoopManager.Instance != null ? GameLoopManager.Instance.GetTotalGold() : 0);
@@ -102,6 +149,9 @@ public class GameUIManager : MonoBehaviour
         // его onClick, но явная отписка хорошая практика, особенно для лямбд.
         if (quitToMenuButton != null) quitToMenuButton.onClick.RemoveAllListeners();
         if (gameOverQuitButton != null) gameOverQuitButton.onClick.RemoveAllListeners();
+        if (victoryEndlessButton != null) victoryEndlessButton.onClick.RemoveAllListeners();
+        if (victoryNewRunButton != null) victoryNewRunButton.onClick.RemoveAllListeners();
+        if (victoryQuitButton != null) victoryQuitButton.onClick.RemoveAllListeners();
     }
 
     private void Update()
@@ -219,6 +269,13 @@ public class GameUIManager : MonoBehaviour
             resultsPanel.SetActive(true);
             PopulateResultsUI();
         }
+        else if (GameLoopManager.Instance.IsVictoryActive())
+        {
+            // ★ Шаг 2: экран победы. Панель может быть ещё не собрана — тогда просто
+            // ничего не показываем (день всё равно продолжается клавишами).
+            if (victoryPanel != null) victoryPanel.SetActive(true);
+            PopulateVictoryUI();
+        }
         else if (GameLoopManager.Instance.IsGameOver())
         {
             gameOverPanel.SetActive(true);
@@ -232,6 +289,7 @@ public class GameUIManager : MonoBehaviour
         if (countdownPanel != null) countdownPanel.SetActive(false);
         if (gameplayPanel != null) gameplayPanel.SetActive(false);
         if (resultsPanel != null) resultsPanel.SetActive(false);
+        if (victoryPanel != null) victoryPanel.SetActive(false);
         if (gameOverPanel != null) gameOverPanel.SetActive(false);
     }
 
@@ -256,7 +314,10 @@ public class GameUIManager : MonoBehaviour
         if (GameLoopManager.Instance == null) return;
 
         if (resultsDayTitleText != null)
-            resultsDayTitleText.text = "ИТОГИ ДНЯ " + GameLoopManager.Instance.GetCurrentDay().ToString();
+            // ★ v3-багфикс (доехал только в шаге 2): currentDay инкрементируется
+            // в FinishActiveDay, поэтому на экране итогов GetCurrentDay() показывал
+            // СЛЕДУЮЩИЙ день. GetCompletedDay() — ровно завершённый.
+            resultsDayTitleText.text = "ИТОГИ ДНЯ " + GameLoopManager.Instance.GetCompletedDay().ToString();
 
         if (earnedTodayText != null)
             earnedTodayText.text = "+" + GameLoopManager.Instance.GetGoldEarnedToday().ToString() + "g";
@@ -286,8 +347,49 @@ public class GameUIManager : MonoBehaviour
     {
         if (GameLoopManager.Instance == null || gameOverReasonText == null) return;
 
+        // ★ Шаг 2: в Бесконечной ночи текст поражения другой — с днём обрыва и рекордом.
+        if (GameLoopManager.Instance.IsEndlessRun())
+        {
+            int record = MetaProgress.GetBestEndlessDay();
+            gameOverReasonText.text = "Бесконечная ночь оборвалась на дне " + GameLoopManager.Instance.GetCurrentDay() +
+                ": слишком много недовольных клиентов (" + GameLoopManager.Instance.GetFailedDeliveriesToday() + ")" +
+                (record > 0 ? "\n<size=80%>Рекорд Бесконечной ночи: день " + record + "</size>" : "");
+            return;
+        }
+
         gameOverReasonText.text = "День " + GameLoopManager.Instance.GetCurrentDay() +
             ": слишком много недовольных клиентов (" +
             GameLoopManager.Instance.GetFailedDeliveriesToday() + ")";
+    }
+
+    /// <summary>
+    /// ★ Шаг 2: заполнение экрана победы. Собирается из готовых геттеров —
+    /// ничего считать отдельно не нужно. GetCompletedDay — только что завершённый
+    /// (победный) день; метастатистика — из MetaProgress (переживает забеги).
+    /// </summary>
+    private void PopulateVictoryUI()
+    {
+        if (GameLoopManager.Instance == null) return;
+
+        if (victoryTitleText != null)
+        {
+            int day = GameLoopManager.Instance.GetCompletedDay();
+            victoryTitleText.text = "СЛАВА ЛАВКЕ!\n<size=70%>День " + day + " завершён — забег выигран</size>";
+        }
+
+        if (victoryStatsText != null)
+        {
+            MetaProgress.MetaStatsData meta = MetaProgress.GetStats();
+            victoryStatsText.text =
+                "Баланс: " + GameLoopManager.Instance.GetTotalGold() + "g\n" +
+                "Подано за сегодня: " + GameLoopManager.Instance.GetSuccessfulDeliveriesToday() + "\n" +
+                "Побед за всё время: " + meta.victories + "\n" +
+                "Дней завершено за всё время: " + meta.daysSurvivedTotal;
+        }
+
+        if (victoryHintText != null)
+        {
+            victoryHintText.text = "Enter — Бесконечная ночь      Esc — в меню";
+        }
     }
 }

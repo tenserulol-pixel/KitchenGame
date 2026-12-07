@@ -25,6 +25,21 @@ public class Player : MonoBehaviour, IKitchenObjectParent
     [SerializeField] private float playerRadius = 0.7f;
     [SerializeField] private float playerHeight = 2f;
 
+    [Header("Уборка луж (держать F рядом)")]
+    [Tooltip("Лужу (Puddle) можно убирать, просто стоя рядом с ней и держа F — даже когда " +
+             "луч выбора станции её не видит: коллайдер плоской лужи обычно ниже луча " +
+             "взаимодействия (он идёт горизонтально в 5 см над полом), бывает триггером " +
+             "или лежит вне слоя Counters. Радиус считается от центра лужи до игрока. " +
+             "0 — отключить уборку по близости (останется только прицеливание лучом).")]
+    [SerializeField] private float puddleCleanRange = 1.5f;
+
+    [Header("Что считается твёрдым препятствием")]
+    [Tooltip("Слои, которые останавливают ходьбу, скольжение и толчки толпы: стены, мебель, станции, сидящие гости.\n" +
+             "По умолчанию 'Everything' — блокирует любой коллайдер, как раньше (поведение не менялось).\n" +
+             "Если движение тормозит декор/мелочь — оставьте здесь только реальные препятствия.\n" +
+             "Частая причина 'лишних' блокировок — Player Radius: 0.7 даёт капсулу шириной 1.4 м; для узких проходов попробуйте 0.3–0.4.")]
+    [SerializeField] private LayerMask walkBlockLayerMask = -1;
+
     [Header("Мягкая толпа (проход сквозь гостей)")]
     [Tooltip("Во сколько раз замедляется игрок в самой густой толпе (0.6 = минус 40% скорости)")]
     [SerializeField, Range(0.3f, 1f)] private float crowdMinSpeedMultiplier = 0.6f;
@@ -191,6 +206,17 @@ public class Player : MonoBehaviour, IKitchenObjectParent
 
         BaseCounter holdTarget = GetHoldTarget(selectedCounter);
 
+        // ★ ФОЛБЭК ДЛЯ ЛУЖ: луч взаимодействия идёт горизонтально в 5 см над полом и по
+        // последнему направлению ДВИЖЕНИЯ, поэтому плоскую лужу он часто не выбирает
+        // (коллайдер ниже луча, триггер, слой вне countersLayerMask, или игрок подошёл
+        // сбоку). Без фолбэка такую лужу невозможно убрать вовсе. Если выбранная станция
+        // не поддерживает hold-действия — берём ближайшую лужу в радиусе уборки:
+        // «стой рядом с лужей и держи F», как с грязными столами.
+        if (holdTarget == null && puddleCleanRange > 0f)
+        {
+            holdTarget = GetNearestCleanablePuddle();
+        }
+
         // Цель сменилась (отошёл от станции, повернулся к другой, станция унесена
         // FurnitureMovingController'ом) — старая станция обязана получить false,
         // иначе её внутренний isCutting/isWashing/isBeingCleaned/isPlayerStirring
@@ -216,7 +242,45 @@ public class Player : MonoBehaviour, IKitchenObjectParent
         {
             return counter;
         }
+
+        // ГРЯЗНЫЙ СТОЛ (DiningTable): чистится зажатием F, ровно как лужа.
+        // HasDirt() отсекает чистые столы — на них зажатие F ничего не начинает,
+        // обычные hold-станции работают как раньше.
+        if (counter is DiningTable diningTable && diningTable.HasDirt())
+        {
+            return counter;
+        }
+
         return null;
+    }
+
+    /// <summary>
+    /// Ближайшая лужа в радиусе уборки (puddleCleanRange) — фолбэк, когда рейкаст не
+    /// выбрал лужу как станцию. Puddle.ActivePuddles уже содержит все лужи сцены, так
+    /// что перебор дешёвый; уничтоженные в этом кадре лужи отсеиваются сравнением
+    /// == null (Unity fake-null). Если рядом несколько луж — чистится ближайшая, а когда
+    /// она исчезнет, следующим кадром подхватывается следующая: можно держать F
+    /// и убирать их одну за другой.
+    /// </summary>
+    private Puddle GetNearestCleanablePuddle()
+    {
+        Puddle nearest = null;
+        float nearestSqrDistance = puddleCleanRange * puddleCleanRange;
+
+        foreach (Puddle puddle in Puddle.ActivePuddles)
+        {
+            if (puddle == null) continue;
+
+            float sqrDistance = (puddle.transform.position - transform.position).sqrMagnitude;
+
+            if (sqrDistance <= nearestSqrDistance)
+            {
+                nearestSqrDistance = sqrDistance;
+                nearest = puddle;
+            }
+        }
+
+        return nearest;
     }
 
     /// <summary>Передаёт станции актуальное hold-состояние, зная её тип.</summary>
@@ -235,6 +299,9 @@ public class Player : MonoBehaviour, IKitchenObjectParent
                 break;
             case StoveCounter stoveCounter:
                 stoveCounter.SetStirringState(isHeld);
+                break;
+            case DiningTable diningTable:
+                diningTable.SetCleaningState(isHeld);
                 break;
         }
     }
@@ -413,7 +480,8 @@ public class Player : MonoBehaviour, IKitchenObjectParent
     /// ★ Капсульный каст «путь перекрыт?» с выдачей нормали БЛИЖАЙШЕГО твёрдого
     /// препятствия — основа скольжения по поверхностям. QueryTriggerInteraction.Ignore:
     /// триггеры (зоны доставки, подсветки, декор) не останавливают движение;
-    /// маска ~0 = все слои, как было в прямом CapsuleCast.
+    /// маска walkBlockLayerMask — слои твёрдых препятствий (по умолчанию все,
+    /// как раньше; в инспекторе можно сузить, если декор мешает ходьбе).
     /// ★ ФИКС «невидимых стен» и фриза движения:
     /// 1) point1/point2 — это ЦЕНТРЫ ПОЛУСФЕР капсулы (конвенция Unity), а
     ///    не её нижняя/верхняя границы. Пивот игрока у ног, тело занимает
@@ -448,7 +516,7 @@ public class Player : MonoBehaviour, IKitchenObjectParent
             direction.normalized,
             capsuleCastBuffer,
             distance,
-            ~0,
+            walkBlockLayerMask.value,
             QueryTriggerInteraction.Ignore);
 
         // ★ Кламп результата — детали в комментарии выше (пункт 3).
