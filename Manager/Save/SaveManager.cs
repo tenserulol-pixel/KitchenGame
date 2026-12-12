@@ -13,12 +13,25 @@ using UnityEngine;
 /// перезапуск Unity-приложения. Если в будущем понадобится несколько слотов сохранений
 /// или большие объёмы данных — стоит перейти на файлы в Application.persistentDataPath.
 /// Сейчас же PlayerPrefs достаточно, и API у него простой.
+///
+/// ★ Шаг 5 (размеры карт): схема 2. В GameSaveData добавлены mapSizeId + mapSeed —
+/// по ним RuntimeMapGenerator при «Продолжить» восстанавливает ТО ЖЕ здание,
+/// что было в сохранённом забеге. Сохранения схемы 1 (до системы размеров карт)
+/// НЕЗАГОВОРИМО несовместимы: в них нет карты, а генерация теперь заменяет
+/// авторскую расстановку сцены — LoadSaveFromDisk отбраковывает их с пояснением,
+/// и «Продолжить» просто недоступно, пока игрок не начнёт новую игру.
 /// </summary>
 public class SaveManager : MonoBehaviour
 {
     public static SaveManager Instance { get; private set; }
 
     private const string SaveKey = "kitchen_game_save_v1";
+
+    /// <summary>
+    /// Актуальная версия схемы. Поднимается на 1 при ломающих изменениях.
+    /// ★ Шаг 5: 2 — добавлены mapSizeId/mapSeed (генерация карты по размеру).
+    /// </summary>
+    public const int CurrentSchemaVersion = 2;
 
     /// <summary>
     /// Текущее сохранение в памяти. Читается из PlayerPrefs в Awake, обновляется
@@ -118,6 +131,19 @@ public class SaveManager : MonoBehaviour
             Debug.LogError($"[SaveManager] Сохранение повреждено, не удалось распарсить JSON: {e.Message}");
             currentSave = null;
         }
+
+        // ★ Шаг 5: отбраковка сейвов ДО системы размеров карт. В схеме 1 нет
+        // mapSizeId/mapSeed — здание такого забега восстановить нельзя (генератор
+        // теперь заменяет авторскую расстановку сцены), а молча подсунуть другую
+        // карту значило бы честно потерянные стены/мебель. Решение по дизайну:
+        // старый сейв несовместим, игрок начинает новую игру с выбором размера.
+        if (currentSave != null && currentSave.schemaVersion < CurrentSchemaVersion)
+        {
+            Debug.LogWarning("[SaveManager] Сохранение сделано до обновления размеров карт " +
+                             "(схема " + currentSave.schemaVersion + " < " + CurrentSchemaVersion +
+                             ") — оно несовместимо и отброшено. Начни новую игру.");
+            currentSave = null;
+        }
     }
 
     private void NotifySaveChanged()
@@ -140,12 +166,24 @@ public class SaveManager : MonoBehaviour
 [Serializable]
 public class GameSaveData
 {
-    /// <summary>Версия схемы сохранения. Поднимаем на 1 при ломающих изменениях.</summary>
-    public int schemaVersion = 1;
+    /// <summary>
+    /// Версия схемы сохранения. Поднимаем на 1 при ЛОМАЮЩИХ изменениях.
+    /// ★ Шаг 5: 2 — добавлены mapSizeId + mapSeed (схема 1 сейвами несовместима,
+    /// SaveManager их отбраковывает при чтении).
+    /// </summary>
+    public int schemaVersion = 2;
 
     // === Прогресс игры ===
     public int currentDay = 1;
     public int totalGold = 0;
+
+    // === ★ Шаг 5: карта забега ===
+    /// <summary>Id пресета размера карты (MapSizePresetSO.GetPresetId). По нему
+    /// RuntimeMapGenerator при «Продолжить» находит пресет в библиотеке.</summary>
+    public string mapSizeId = "";
+
+    /// <summary>Сид генерации здания забега. Тот же (пресет + сид) = то же здание.</summary>
+    public int mapSeed = 0;
 
     // === Апгрейды ===
     /// <summary>Список cardName (string) из UpgradeCardSO. Сохраняем по имени, а не по
@@ -178,7 +216,10 @@ public class GameSaveData
     /// не было на старте), либо переместить существующий на сохранённую позицию.
     /// ★ Заполняется FurnitureSaveUtility.CollectPlacedObjects() (через
     /// GameLoopManager.SaveCurrentProgress), применяется при загрузке сцены
-    /// FurnitureSaveUtility.ApplySavedLayout().</summary>
+    /// FurnitureSaveUtility.ApplySavedLayout().
+    /// ★ Шаг 5: самодельная (сгенерированная) мебель восстанавливается генератором
+    /// по (mapSizeId, mapSeed) ДО этого шага; сюда попадают лишь позиции, куда
+    /// игрок её ПЕРЕСТАВИЛ относительно сгенерированной.</summary>
     public List<PlacedObjectSaveData> placedObjects = new List<PlacedObjectSaveData>();
 
     // === Полы по зонам ===
@@ -224,7 +265,7 @@ public class PlacedObjectSaveData
 
 /// <summary>
 /// ★ v1.1 (багфикс): одна запись «сколько раз куплен товар itemId».
-/// Dictionary<string,int> через JsonUtility не сериализуется — поэтому плоский список
+/// Dictionary&lt;string,int&gt; через JsonUtility не сериализуется — поэтому плоский список
 /// пар (тот же приём, что у placedObjects).
 /// </summary>
 [Serializable]

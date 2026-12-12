@@ -132,6 +132,53 @@ public class ShopManager : MonoBehaviour
             return;
         }
         Instance = this;
+
+        // ★ Шаг 4 (метапрогрессия): регистрируем весь каталог товаров (включая
+        // закрытые) в реестре открытий. После этого IsItemAvailable начинает
+        // учитывать мета-прогресс, а карточки лавки показывают «Откроется: …».
+        RegisterCatalogInMeta();
+    }
+
+    // ★ Шаг 4: лог регистрации печатаем один раз за сессию. ShopManager — синглтон,
+    // но при выходе в меню и возврате в GameScene Awake срабатывает заново — без
+    // флага лог повторялся бы на каждый вход в сцену. Сама регистрация выполняется
+    // при каждом Awake (RegisterUnlockable перезаписывает запись — правка порога
+    // в инспекторе подхватится).
+    private static bool metaRegistrationLogged = false;
+
+    /// <summary>
+    /// ★ Шаг 4 (метапрогрессия): сообщает MetaProgress про все товары каталога —
+    /// с их условиями открытия. Идентификатор — GetUnlockId() (itemId, тот же,
+    /// что использует сейв забега для счётчика покупок; при пустом — имя ассета).
+    /// Вызывается из Awake, ДО первого открытия лавки.
+    /// </summary>
+    private void RegisterCatalogInMeta()
+    {
+        if (catalog == null || catalog.items == null) return;
+
+        int registered = 0;
+        foreach (ShopItemSO item in catalog.items)
+        {
+            if (item == null) continue;
+
+            string id = item.GetUnlockId();
+            if (string.IsNullOrEmpty(id)) continue;
+
+            MetaProgress.RegisterUnlockable(
+                UnlockCategory.ShopItem,
+                id,
+                !string.IsNullOrEmpty(item.displayName) ? item.displayName : item.name,
+                item.unlockCondition,
+                item.unlockThreshold,
+                item.unlockChallengeId);
+            registered++;
+        }
+
+        if (registered > 0 && !metaRegistrationLogged)
+        {
+            metaRegistrationLogged = true;
+            Debug.Log($"[ShopManager] ★ Шаг 4: {registered} товаров зарегистрировано в реестре открытий.");
+        }
     }
 
     private void OnDestroy()
@@ -268,12 +315,20 @@ public class ShopManager : MonoBehaviour
     }
 
     /// <summary>
-    /// Доступен ли товар для покупки прямо сейчас: день ≥ availableFromDay И
-    /// лимит покупок не исчерпан.
+    /// Доступен ли товар для покупки прямо сейчас: день ≥ availableFromDay,
+    /// лимит покупок не исчерпан И — ★ Шаг 4 (метапрогрессия) — условие открытия
+    /// товара выполнено. Закрытый товар недоступен так же, как «не наступил день»:
+    /// TryBuyItem отклонит покупку, а карточка в лавке затемнится и покажет
+    /// причину. Товары без условия (None) проходят всегда — старый контент
+    /// продаётся как раньше.
     /// </summary>
     public bool IsItemAvailable(ShopItemSO item)
     {
         if (item == null) return false;
+
+        // ★ Шаг 4: мета-замок проверяем ПЕРВЫМ — он фундаментальнее дня и лимита.
+        if (!MetaProgress.IsUnlocked(UnlockCategory.ShopItem, item.GetUnlockId())) return false;
+
         int currentDay = GameLoopManager.Instance != null ? GameLoopManager.Instance.GetCurrentDay() : 1;
         int purchased = GetPurchaseCount(item);
         return item.IsAvailableOnDay(currentDay, purchased);

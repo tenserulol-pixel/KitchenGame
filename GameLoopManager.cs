@@ -495,6 +495,12 @@ public class GameLoopManager : MonoBehaviour
         {
             currentDay = currentDay,
             totalGold = totalGold,
+            // ★ Шаг 5 (размеры карт): пресет и сид генерации здания забега.
+            // RuntimeMapGenerator заполняет статики при генерации в Awake —
+            // к первому сохранению они всегда корректны. По этой паре
+            // «Продолжить» воспроизводит то же здание до клетки.
+            mapSizeId = RuntimeMapGenerator.CurrentMapSizeId ?? "",
+            mapSeed = RuntimeMapGenerator.CurrentMapSeed,
             // ★ v3: взятые карты — по cardName (или имени ассета, если cardName пуст).
             // Восстанавливает их UpgradeManager.RestoreOwnedCardsFromSave() при старте
             // сцены, повторно применяя эффекты (кроме разового золота «Задатка» —

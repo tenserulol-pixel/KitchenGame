@@ -138,6 +138,12 @@ public class UpgradeManager : MonoBehaviour
     private int bigPortionsExtraDishes = 0;     // Большие порции: доп. блюд на каждую группу
     private bool alchemyChaosActive = false;    // Алхимический хаос включён
 
+    // ★ Карты v7 «Ведьминой силы» (восстановлены после затирания шагом 3).
+    // Множитель «Силы ведьмы»: его читают SinkCounter / CuttingCounter / StoveCounter,
+    // умножая на него скорость мойки/резки/варки. Растёт картой WitchPower в ApplyEffect
+    // (witchPowerMultiplier += card.value). Базовое значение 1x = карта не взята.
+    private float witchPowerMultiplier = 1f;
+
     // Актуальный список заказов дня: либо оригинальный, либо с мутировавшей копией.
     private readonly List<RecipeSO> chaosOrderList = new List<RecipeSO>();
 
@@ -622,6 +628,26 @@ public class UpgradeManager : MonoBehaviour
                 cauldronExtraStirs += Mathf.RoundToInt(card.value);
                 cauldronPriceMultiplier += card.secondaryValue;
                 break;
+
+            // === Карты v7 «Ведьминой силы» (восстановлены после затирания шагом 3) ===
+
+            case UpgradeEffectType.WitchPower:
+                // «Сила ведьмы»: ускоряет мойку/резку/варку. Множитель читают три
+                // счётчика через GetWitchPowerMultiplier(). Аддитивно, как FastFire:
+                // две такие карты сложатся (0.25 + 0.25 = +50%).
+                witchPowerMultiplier += card.value;
+                break;
+
+            case UpgradeEffectType.GhostNight:
+                // «Ночь призраков»: призраки спавнятся чаще — вес умножается на value
+                // (CustomerManager.MultiplyGhostWeight). Вторая половина эффекта —
+                // взвешенный по цене выбор рецептов — читается в CustomerAI через
+                // DeliveryManager.HasUpgrade(GhostNight), здесь её повторять не нужно.
+                if (CustomerManager.Instance != null)
+                {
+                    CustomerManager.Instance.MultiplyGhostWeight(card.value);
+                }
+                break;
         }
     }
 
@@ -639,6 +665,17 @@ public class UpgradeManager : MonoBehaviour
     public float GetSameDishChance() => sameDishChance;                 // шанс общего заказа
     public int GetBigPortionsExtraDishes() => bigPortionsExtraDishes;   // доп. блюд на группу
     public bool IsAlchemyChaosActive() => alchemyChaosActive;
+
+    // ★ «Сила ведьмы» (v7): множитель скорости мойки/резки/варки.
+    // SinkCounter / CuttingCounter / StoveCounter умножают на него свой темп.
+    public float GetWitchPowerMultiplier() => witchPowerMultiplier;
+
+    /// <summary>
+    /// Дополнительный способ поднять «Силу ведьмы» вне карты WitchPower (зелье,
+    /// челлендж, отладка). Например: AddWitchPower(0.1f) даст +10% к скорости
+    /// всех трёх станций.
+    /// </summary>
+    public void AddWitchPower(float amount) => witchPowerMultiplier += amount;
 
     // === Алхимический хаос ===
 

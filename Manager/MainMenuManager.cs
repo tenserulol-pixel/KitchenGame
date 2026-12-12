@@ -8,13 +8,16 @@ using System.Collections;
 /// проверка наличия сохранения для активации кнопки "Продолжить".
 ///
 /// Логика кнопок:
-/// - "Новая игра": очищает сохранение через SaveManager и грузит GameScene.
-///   Если у игрока было сохранение — спрашивает подтверждение через диалог.
-/// - "Продолжить": просто грузит GameScene. SaveManager сохранит состояние в GameScene
-///   через GameLoopManager при первом сохранении между днями.
-/// - "Настройки": открывает панель настроек (пока что заглушка — реальные настройки
-///   сделаем на P3). Escape возвращает в главное меню.
-/// - "Выход": спрашивает подтверждение через диалог, затем Application.Quit().
+/// - "Новая игра": ★ Шаг 5 — сначала диалог подтверждения (если есть сейв),
+///   затем ПАНЕЛЬ ВЫБОРА РАЗМЕРА КАРТЫ (MapSizeSelectUI); «Начать забег» на
+///   ней кладёт пресет+сид в MapSizeSelection и грузит GameScene.
+///   Если панель не настроена — сразу LoadGameScene (RuntimeMapGenerator
+///   возьмёт дефолтный пресет: старое поведение как запасной путь).
+/// - "Продолжить": грузит GameScene. RuntimeMapGenerator восстанавливает
+///   здание из сейва (mapSizeId + mapSeed), GameLoopManager — день и золото.
+/// - "Настройки": панель настроек.
+/// - "Гримоар": коллекция открытых карт/блюд (шаги 3–4).
+/// - "Выход": диалог подтверждения, затем Application.Quit().
 ///
 /// Не persistent: создаётся в MainMenuScene, уничтожается при переходе в GameScene.
 /// </summary>
@@ -33,6 +36,10 @@ public class MainMenuManager : MonoBehaviour
     [SerializeField] private GrimoireCollectionUI grimoireUI;
     [Tooltip("Кнопка «Назад» на панели коллекции. onClick в инспекторе вешается на публичный BackToMainMenuFromGrimoire(). Может быть null — тогда работает только Esc.")]
     [SerializeField] private Button grimoireBackButton;
+
+    [Header("★ Шаг 5: Панель выбора размера карты")]
+    [Tooltip("Компонент MapSizeSelectUI на объекте панели выбора размера. Открывается после «Новая игра». Может быть null — тогда новая игра стартует сразу с дефолтным размером.")]
+    [SerializeField] private MapSizeSelectUI mapSizeSelectUI;
 
     [Header("Панели UI")]
     [Tooltip("Корневая панель главного меню — то, что видно при старте сцены.")]
@@ -103,6 +110,12 @@ public class MainMenuManager : MonoBehaviour
             grimoireBackButton.onClick.AddListener(BackToMainMenuFromGrimoire);
         }
 
+        // ★ Шаг 5: панель выбора размера скрыта до «Новой игры».
+        if (mapSizeSelectUI != null)
+        {
+            mapSizeSelectUI.Hide();
+        }
+
         // Если диалог подтверждения есть — настраиваем его на блокировку ввода в меню.
         if (confirmationDialog != null)
         {
@@ -153,6 +166,13 @@ public class MainMenuManager : MonoBehaviour
                 return;
             }
 
+            // ★ Шаг 5: открыта панель выбора размера — Esc возвращает в меню.
+            if (mapSizeSelectUI != null && mapSizeSelectUI.IsActive)
+            {
+                BackToMainMenuFromMapSize();
+                return;
+            }
+
             // ★ Шаг 3: коллекция гримуара открыта — Esc закрывает её, а не выходит.
             // Проверка по grimoireUI.IsActive (а не по отдельному GameObject-у поля),
             // потому что GrimoireCollectionUI висит на самом объекте панели.
@@ -182,13 +202,13 @@ public class MainMenuManager : MonoBehaviour
                 confirmAction: () =>
                 {
                     SaveManager.Instance.ClearSave();
-                    LoadGameScene();
+                    ShowMapSizeSelectPanel();
                 });
             return;
         }
 
-        // Сохранения нет — просто стартуем.
-        LoadGameScene();
+        // Сохранения нет — сразу к выбору размера карты.
+        ShowMapSizeSelectPanel();
     }
 
     private void OnContinueClicked()
@@ -202,6 +222,8 @@ public class MainMenuManager : MonoBehaviour
             return;
         }
 
+        // Выбора размера не будет: RuntimeMapGenerator восстановит карту из сейва.
+        MapSizeSelection.Clear();
         LoadGameScene();
     }
 
@@ -209,6 +231,61 @@ public class MainMenuManager : MonoBehaviour
     {
         if (isDialogActive) return;
         ShowSettingsPanel();
+    }
+
+    // ===== ★ Шаг 5: Выбор размера карты =====
+
+    /// <summary>
+    /// Показать панель выбора размера. Если она не настроена — новая игра
+    /// стартует сразу (RuntimeMapGenerator возьмёт дефолтный пресет).
+    /// </summary>
+    private void ShowMapSizeSelectPanel()
+    {
+        if (mapSizeSelectUI == null)
+        {
+            Debug.LogWarning("[MainMenuManager] MapSizeSelectUI не назначен — новая игра стартует с дефолтным размером карты.");
+            LoadGameScene();
+            return;
+        }
+
+        if (mainMenuPanel != null) mainMenuPanel.SetActive(false);
+        if (settingsPanel != null) settingsPanel.SetActive(false);
+        if (grimoireUI != null) grimoireUI.Hide();
+        mapSizeSelectUI.Show();
+    }
+
+    /// <summary>
+    /// Старт забега с выбранным пресетом — вызывается MapSizeSelectUI по кнопке
+    /// «Начать забег». Сид выбирается ЗДЕСЬ и попадает в сейв при первом
+    /// сохранении: «Продолжить» воспроизведёт то же здание.
+    /// </summary>
+    public void StartRunWithSelectedMap(MapSizePresetSO preset)
+    {
+        if (isDialogActive) return;
+        if (preset == null)
+        {
+            Debug.LogError("[MainMenuManager] StartRunWithSelectedMap: пресет null.");
+            return;
+        }
+
+        int seed = preset.randomSeedEachRun
+            ? Random.Range(0, int.MaxValue)
+            : preset.fixedSeed;
+
+        MapSizeSelection.Set(preset, seed);
+        LoadGameScene();
+    }
+
+    /// <summary>
+    /// Публичный обработчик «Назад» из панели выбора размера. Возвращает
+    /// главное меню (тот же путь, что и Esc).
+    /// </summary>
+    public void BackToMainMenuFromMapSize()
+    {
+        if (isDialogActive) return;
+        if (mapSizeSelectUI != null) mapSizeSelectUI.Hide();
+        MapSizeSelection.Clear();
+        ShowMainMenuPanel();
     }
 
     // ===== ★ Шаг 3: Коллекция гримуара =====
@@ -292,6 +369,8 @@ public class MainMenuManager : MonoBehaviour
     {
         if (mainMenuPanel != null) mainMenuPanel.SetActive(true);
         if (settingsPanel != null) settingsPanel.SetActive(false);
+        // ★ Шаг 5: главное меню не показывается поверх выбора размера.
+        if (mapSizeSelectUI != null) mapSizeSelectUI.Hide();
         // ★ Шаг 3: страховка — главное меню не должно показываться поверх коллекции.
         // Штатно grimoireUI уже скрыт вызывающим (BackToMainMenuFromGrimoire / Escape),
         // но любой другой вызов ShowMainMenuPanel тоже обязан погасить панель коллекции.

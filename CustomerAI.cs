@@ -169,6 +169,54 @@ public class CustomerAI : MonoBehaviour, IHasProgress
         agent = GetComponent<NavMeshAgent>();
         animator = GetComponentInChildren<Animator>();
         physicsAgent = GetComponent<CustomerPhysicsAgent>();
+
+        // ★ Шаг 4 (метапрогрессия): регистрируем список рецептов (включая закрытые)
+        // в реестре открытий. Без этого IsUnlocked не знает про условия рецептов
+        // и фильтр заказов работал бы вхолостую. Выполняется ДО первого SelectRecipe
+        // этого же гостя (SitDown всегда позже Awake).
+        RegisterRecipeCatalogInMeta();
+    }
+
+    // ★ Шаг 4: лог регистрации печатаем один раз за сессию — CustomerAI создаётся
+    // на каждого гостя, без этого флага Awake-лог спамил бы десятки раз за день.
+    // Сама регистрация при этом выполняется при КАЖДОМ Awake (RegisterUnlockable
+    // просто перезаписывает запись — порог, поправленный в инспекторе, подхватится).
+    private static bool metaRegistrationLogged = false;
+
+    /// <summary>
+    /// ★ Шаг 4 (метапрогрессия): сообщает MetaProgress про ВСЕ рецепты из
+    /// recipeListSO — с их условиями открытия. Идентификатор — GetRecipeId()
+    /// (RecipeName, при пустом — имя ассета). В MainMenuScene тот же каталог
+    /// регистрирует GrimoireCollectionUI.Awake (если в гримуар назначен Recipe
+    /// Catalog), поэтому коллекция в меню видит условия рецептов без захода в игру.
+    /// </summary>
+    private void RegisterRecipeCatalogInMeta()
+    {
+        if (recipeListSO == null || recipeListSO.recipeSOList == null) return;
+
+        int registered = 0;
+        foreach (RecipeSO recipe in recipeListSO.recipeSOList)
+        {
+            if (recipe == null) continue;
+
+            string id = recipe.GetRecipeId();
+            if (string.IsNullOrEmpty(id)) continue;
+
+            MetaProgress.RegisterUnlockable(
+                UnlockCategory.Recipe,
+                id,
+                !string.IsNullOrEmpty(recipe.RecipeName) ? recipe.RecipeName : recipe.name,
+                recipe.unlockCondition,
+                recipe.unlockThreshold,
+                recipe.unlockChallengeId);
+            registered++;
+        }
+
+        if (registered > 0 && !metaRegistrationLogged)
+        {
+            metaRegistrationLogged = true;
+            Debug.Log($"[CustomerAI] ★ Шаг 4: {registered} рецептов зарегистрировано в реестре открытий.");
+        }
     }
 
     private void Start()
@@ -797,23 +845,73 @@ public class CustomerAI : MonoBehaviour, IHasProgress
         if (recipeListSO == null || recipeListSO.recipeSOList.Count == 0)
             return;
 
+        // ★ Шаг 4 (метапрогрессия): заказы делаются ТОЛЬКО из открытых рецептов.
+        // Закрытые (условие открытия ещё не выполнено) гости не заказывают — блюдо
+        // «не существует» для игрока, пока не откроется. Пул пересобирается при
+        // каждом заказе: рецепт, открывшийся посреди дня, начинает заказываться
+        // уже со следующего гостя.
+        List<RecipeSO> orderPool = GetUnlockedOrderPool();
+
         // КАРТА «Алхимический хаос» (AlchemyChaos): пополняем пул рецептов/ингредиентов
         // для ежедневной мутации. Вызов при каждом заказе безопасен — дубли внутри
         // отсекаются, а отложенный бросок дня (если пул был пуст) сработает здесь.
-        RecipeChaos.EnsurePool(recipeListSO.recipeSOList);
+        // ★ Шаг 4: пул передаётся УЖЕ ОТФИЛЬТРОВАННЫМ — мутация дня не может
+        // «сгореть», выбрав жертвой закрытый рецепт, который никто не закажет.
+        RecipeChaos.EnsurePool(orderPool);
 
         // КАРТА «Ночь призраков» (GhostNight): выбор рецепта ВЗВЕШЕН ПО ЦЕНЕ —
         // чем дороже блюдо, тем чаще его заказывают (вес = √цены, чтобы разрыв
         // цен не вымывал дешёвые рецепты полностью). Без карты — равномерный
-        // бросок, как раньше.
+        // бросок, как раньше. ★ Шаг 4: и взвешенный, и равномерный выбор идут
+        // по отфильтрованному пулу открытых рецептов.
         RecipeSO baseRecipe = DeliveryManager.HasUpgrade(UpgradeEffectType.GhostNight)
-            ? PickRecipeWeightedByCost(recipeListSO.recipeSOList)
-            : recipeListSO.recipeSOList[UnityEngine.Random.Range(0, recipeListSO.recipeSOList.Count)];
+            ? PickRecipeWeightedByCost(orderPool)
+            : orderPool[UnityEngine.Random.Range(0, orderPool.Count)];
 
         // КАРТА «Алхимический хаос»: заказ прогоняется через мутацию дня.
         // Если мутации сегодня нет (или этот рецепт не пострадал) — вернётся исходник.
         // Ассет-оригинал никогда не меняется: пострадавший рецепт — это рантайм-клон.
         orderedRecipe = RecipeChaos.ApplyDailyMutation(baseRecipe);
+    }
+
+    /// <summary>
+    /// ★ Шаг 4 (метапрогрессия): список ОТКРЫТЫХ рецептов для заказов. Закрытые
+    /// (условие на RecipeSO не выполнено) исключаются целиком. Рецепты без условия
+    /// (None) IsUnlocked пропускает всегда — старый контент без полей шага 4
+    /// продолжает заказываться как раньше. Null-элементы списка тоже отсеиваются
+    /// (раньше равномерный бросок мог вытянуть null и заказ не регистрировался).
+    ///
+    /// СТРАХОВКА: если фильтр оставил пустой список (все рецепты закрыты — например,
+    /// условия по ошибке поставили всем сразу), возвращается полный список. Лучше
+    /// редкий заказ «из будущего», чем гости без заказов и невыполнимая норма дня.
+    /// </summary>
+    private List<RecipeSO> GetUnlockedOrderPool()
+    {
+        List<RecipeSO> source = recipeListSO.recipeSOList;
+        List<RecipeSO> unlocked = new List<RecipeSO>(source.Count);
+
+        for (int i = 0; i < source.Count; i++)
+        {
+            RecipeSO recipe = source[i];
+            if (recipe == null) continue;
+
+            if (MetaProgress.IsUnlocked(UnlockCategory.Recipe, recipe.GetRecipeId()))
+            {
+                unlocked.Add(recipe);
+            }
+        }
+
+        if (unlocked.Count == 0)
+        {
+            Debug.LogWarning("[CustomerAI] ★ Шаг 4: все рецепты списка закрыты метапрогрессией — " +
+                             "заказ выбирается из полного списка (проверь unlockCondition у рецептов).");
+            for (int i = 0; i < source.Count; i++)
+            {
+                if (source[i] != null) unlocked.Add(source[i]);
+            }
+        }
+
+        return unlocked;
     }
 
     /// <summary>

@@ -30,6 +30,13 @@ public enum UpgradeEffectType
     HurriedGuests,     // Спешащие гости — терпение -value, награда +secondaryValue
     AlchemyChaos,      // Алхимический хаос — один ингредиент случайного рецепта меняется каждый день
     UnstableCauldron,  // Нестабильный котёл — +value перемешиваний, блюда из котла дороже на secondaryValue
+
+    // === Карты v7 «Ведьминой силы» (восстановлены после затирания шагом 3) ===
+    // Обе значение добавлены В КОНЕЦ enum: серийные int-индексы всех карт v6 не сдвинулись.
+    // Если в твоём проекте эти две карты шли в другом порядке — просто перевыбери effectType
+    // у их ассетов в инспекторе (индекс мог съехать на единицу).
+    WitchPower,        // «Сила ведьмы» — ускоряет мойку/резку/варку (множитель читают Sink/Cutting/Stove)
+    GhostNight,        // «Ночь призраков» — призраки приходят чаще, дорогие блюда заказывают чаще
 }
 
 [CreateAssetMenu]
@@ -153,6 +160,16 @@ public class UpgradeCardSO : ScriptableObject
             case UpgradeEffectType.UnstableCauldron:
                 return $"Котёл требует +{value:0} перемешиваний, но блюда из котла дороже на {secondaryValue * 100f:0}%";
 
+            case UpgradeEffectType.WitchPower:
+                // «Сила ведьмы» (v7): value — доля ускорения (0.25 = +25%).
+                return $"Скорость мойки, резки и варки +{value * 100f:0}%";
+
+            case UpgradeEffectType.GhostNight:
+                // «Ночь призраков» (v7): две половины эффекта — вес спавна призраков
+                // умножается на value (CustomerManager.MultiplyGhostWeight), а выбор
+                // рецепта взвешивается по цене (CustomerAI.PickRecipeWeightedByCost).
+                return $"Призраки приходят чаще (вес ×{value:0.#}), дорогие блюда заказывают чаще";
+
             default:
                 return string.Empty;
         }
@@ -160,51 +177,11 @@ public class UpgradeCardSO : ScriptableObject
 
     /// <summary>
     /// ★ Шаг 3: человекочитаемое описание условия открытия — для коллекции гримуара.
-    /// Текст строится из типа условия и порога, поэтому всегда совпадает с реальным
-    /// условием в MetaProgress (нет отдельного поля-описания, которое можно забыть
-    /// обновить при правке порога). Для ChallengeCompleted подставляется id челленджа.
+    /// ★ Шаг 4: текст строит общий UnlockConditionText.Describe — один словарь на
+    /// карты, рецепты и товары лавки (тексты не разъедутся при правке формулировок).
     /// </summary>
     public string GetUnlockDescription()
     {
-        switch (unlockCondition)
-        {
-            case UnlockConditionType.None:
-                return "Открыто с самого начала";
-
-            case UnlockConditionType.DaysSurvived:
-                return $"Завершите {unlockThreshold} дн. за все забеги";
-
-            case UnlockConditionType.BestDayReached:
-                return $"Достигните {unlockThreshold}-го дня забега";
-
-            case UnlockConditionType.DeliveriesTotal:
-                return $"Подайте {unlockThreshold} блюд за все забеги";
-
-            case UnlockConditionType.PotionsServed:
-                return $"Подайте {unlockThreshold} зелий за все забеги";
-
-            case UnlockConditionType.GoldInSingleDay:
-                return $"Заработайте {unlockThreshold} золота за один день";
-
-            case UnlockConditionType.GoldEarnedTotal:
-                return $"Заработайте {unlockThreshold} золота всего";
-
-            case UnlockConditionType.PerfectDays:
-                return $"Пройдите {unlockThreshold} дн. без единого провала";
-
-            case UnlockConditionType.Victories:
-                return $"Победите {unlockThreshold} раз";
-
-            case UnlockConditionType.EndlessDayReached:
-                return $"Достигните {unlockThreshold}-го дня Бесконечной ночи";
-
-            case UnlockConditionType.ChallengeCompleted:
-                return !string.IsNullOrEmpty(unlockChallengeId)
-                    ? $"Пройдите ковен-челлендж «{unlockChallengeId}»"
-                    : "Пройдите ковен-челлендж";
-
-            default:
-                return "Открыто с самого начала";
-        }
+        return UnlockConditionText.Describe(unlockCondition, unlockThreshold, unlockChallengeId);
     }
 }

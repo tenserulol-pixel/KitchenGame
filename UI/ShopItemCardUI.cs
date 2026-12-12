@@ -114,6 +114,31 @@ public class ShopItemCardUI : MonoBehaviour
     {
         if (currentItem == null || shopManager == null) return;
 
+        // ★ Шаг 4 (метапрогрессия): товар ещё не открыт (условие на ShopItemSO
+        // не выполнено) — покупка блокируется, поверх карточки показывается
+        // «Откроется: <условие> (3 / 25)», цена — серая. Карточка ОСТАЁТСЯ
+        // видимой (затемнение, а не сокрытие) — игрок видит, к чему стремиться.
+        // Проверка идёт ПЕРВОЙ: мета-замок фундаментальнее дня и лимита —
+        // закрытый товар не купишь ни в какой день.
+        if (!MetaProgress.IsUnlocked(UnlockCategory.ShopItem, currentItem.GetUnlockId()))
+        {
+            if (buyButton != null) buyButton.interactable = false;
+
+            if (lockedOverlay != null) lockedOverlay.SetActive(true);
+
+            if (lockedReasonText != null)
+            {
+                lockedReasonText.text = "Откроется: " + currentItem.GetUnlockDescription() +
+                    UnlockConditionText.ProgressSuffix(currentItem.unlockCondition,
+                                                       currentItem.unlockThreshold,
+                                                       currentItem.unlockChallengeId);
+            }
+
+            // Цена — серая
+            if (priceText != null) priceText.color = Color.gray;
+            return;
+        }
+
         bool isAvailable = shopManager.IsItemAvailable(currentItem);
         int currentDay = GameLoopManager.Instance != null ? GameLoopManager.Instance.GetCurrentDay() : 1;
         bool hasEnoughMoney = GameLoopManager.Instance != null &&
